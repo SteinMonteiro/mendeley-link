@@ -100,6 +100,20 @@ def mendeley_login(request):
 
 
 @require_http_methods(['GET'])
+def logout_mendeley(request):
+    """
+    Logout by deleting the Mendeley token.
+    """
+    try:
+        MendeleyToken.objects.filter(pk=1).delete()
+        messages.success(request, "Successfully disconnected from Mendeley.")
+    except Exception as e:
+        messages.error(request, f"Failed to disconnect: {str(e)}")
+    
+    return redirect('dashboard')
+
+
+@require_http_methods(['GET'])
 def mendeley_callback(request):
     """
     Handle OAuth callback from Mendeley.
@@ -130,12 +144,15 @@ def trigger_sync(request):
     Trigger library sync and PDF organization.
     
     Can sync the entire library or specific folders/groups based on parameters.
+    Handles timeouts gracefully and provides user feedback.
     
     POST parameters:
         - organize_by: 'folder' or 'year' for PDF organization
         - folder_id: (optional) specific personal folder to sync
         - group_id: (optional) specific group to sync
     """
+    import requests
+    
     organize_by = request.POST.get('organize_by', 'folder')
     folder_id = request.POST.get('folder_id')
     group_id = request.POST.get('group_id')
@@ -166,7 +183,7 @@ def trigger_sync(request):
                 pass
         
         if summary['errors']:
-            error_msg = '; '.join(summary['errors'][:3])  # Show first 3 errors
+            error_msg = '; '.join(summary['errors'][:3])
             messages.warning(
                 request,
                 f"Sync completed with issues for {sync_target}. Synced {summary['synced_count']} documents, "
@@ -178,7 +195,24 @@ def trigger_sync(request):
                 f"✓ Sync complete for {sync_target}! Synced {summary['synced_count']} documents, "
                 f"downloaded {summary['downloaded_count']} PDFs."
             )
+    except (requests.Timeout, requests.ConnectTimeout):
+        messages.warning(
+            request,
+            "⏱️ Sync operation took too long. Try syncing a specific folder or group instead of the entire library. "
+            "Alternatively, disable PDF downloads to speed up the process."
+        )
     except Exception as e:
-        messages.error(request, f"Sync failed: {str(e)}")
+        error_str = str(e)
+        if 'timeout' in error_str.lower():
+            messages.error(
+                request,
+                "⏱️ Sync timed out. This usually means:\n"
+                "1. Your library is very large - try syncing a specific folder\n"
+                "2. The Mendeley API is slow - try again in a few moments\n"
+                "3. Your internet connection is unstable\n"
+                f"Error details: {error_str[:100]}"
+            )
+        else:
+            messages.error(request, f"Sync failed: {error_str}")
     
     return redirect('dashboard')

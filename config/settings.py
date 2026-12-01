@@ -132,3 +132,9 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# Request timeout settings (in seconds)
+REQUEST_TIMEOUT_SHORT = 30  # For token exchange and API calls
+REQUEST_TIMEOUT_LONG = 60   # For PDF downloads
+SYNC_TIMEOUT = 300  # Maximum time for a single sync operation (5 minutes)
+

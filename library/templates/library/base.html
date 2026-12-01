@@ -130,6 +130,28 @@
                 font-size: 1.1rem;
             }
         }
+        
+        .btn-logout {
+            background-color: #e74c3c;
+            color: white;
+            border: none;
+            padding: 0.5rem 1.2rem;
+            border-radius: 20px;
+            font-weight: 600;
+            font-size: 0.85rem;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            text-decoration: none;
+        }
+        
+        .btn-logout:hover {
+            background-color: #c0392b;
+            color: white;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(231, 76, 60, 0.3);
+        }
     </style>
     
     {% block extra_css %}{% endblock %}
@@ -154,6 +176,10 @@
                             <i class="bi bi-check-circle-fill"></i>
                             Connected
                         </span>
+                        <a href="{% url 'logout_mendeley' %}" class="btn-logout">
+                            <i class="bi bi-box-arrow-right"></i>
+                            Logout
+                        </a>
                     {% else %}
                         <a href="{% url 'mendeley_login' %}" class="btn btn-connect">
                             <i class="bi bi-link-45deg"></i>

@@ -50,7 +50,7 @@ def exchange_code_for_token(code):
         'redirect_uri': settings.MENDELEY_REDIRECT_URI,
     }
     
-    response = requests.post(MENDELEY_TOKEN_URL, data=data)
+    response = requests.post(MENDELEY_TOKEN_URL, data=data, timeout=30)
     response.raise_for_status()
     
     token_data = response.json()
@@ -88,7 +88,7 @@ def refresh_access_token():
         'client_secret': settings.MENDELEY_CLIENT_SECRET,
     }
     
-    response = requests.post(MENDELEY_TOKEN_URL, data=data)
+    response = requests.post(MENDELEY_TOKEN_URL, data=data, timeout=30)
     response.raise_for_status()
     
     token_data = response.json()
@@ -135,7 +135,7 @@ def _fetch_all_pages(url, access_token):
     headers = {'Authorization': f'Bearer {access_token}'}
     
     while url:
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=30)
         response.raise_for_status()
         
         data = response.json()
@@ -412,7 +412,7 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                         if file_data.get('file_format') == 'PDF':
                             # Download PDF
                             pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
-                            pdf_response = requests.get(pdf_url, headers=headers)
+                            pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
                             pdf_response.raise_for_status()
                             
                             # Determine save path
