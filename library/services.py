@@ -194,13 +194,17 @@ def _get_organize_path(folder_name, year, organize_by):
         return f"{folder_name}/" if folder_name else "Unfiled/"
 
 
-def sync_library(download_pdfs=True, organize_by='folder'):
+def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group_id=None):
     """
-    Synchronize the entire Mendeley library (personal folders + groups) with the database.
+    Synchronize Mendeley library with the database.
+    
+    Can sync the entire library or specific folders/groups to avoid timeouts.
     
     Args:
         download_pdfs (bool): Whether to download PDF files. Defaults to True.
         organize_by (str): How to organize PDFs: 'folder' or 'year'. Defaults to 'folder'.
+        folder_id (int or None): If set, only sync this personal folder. If None, syncs all enabled personal folders.
+        group_id (int or None): If set, only sync this group and its folders. If None, syncs all enabled groups.
         
     Returns:
         dict: Summary with keys:
@@ -226,42 +230,81 @@ def sync_library(download_pdfs=True, organize_by='folder'):
     
     # ============ SYNC GROUPS ============
     try:
-        groups_url = f'{MENDELEY_API_BASE_URL}/groups?limit=100'
-        
-        for group_data in _fetch_all_pages(groups_url, access_token):
-            group, _ = Group.objects.update_or_create(
-                mendeley_id=group_data['id'],
-                defaults={
-                    'name': group_data.get('name', ''),
-                    'owner_name': group_data.get('ownerName', ''),
-                    'description': group_data.get('description', ''),
-                }
-            )
-            summary['group_count'] += 1
-            
-            # Fetch and upsert folders within this group
+        # If syncing a specific group, only fetch that one; otherwise fetch all enabled groups
+        if group_id:
+            # Sync specific group
             try:
-                group_folders_url = f'{MENDELEY_API_BASE_URL}/groups/{group_data["id"]}/folders?limit=100'
+                group = Group.objects.get(id=group_id)
+                groups_url = f'{MENDELEY_API_BASE_URL}/groups?limit=100'
                 
-                for folder_data in _fetch_all_pages(group_folders_url, access_token):
-                    folder, _ = Folder.objects.update_or_create(
-                        mendeley_id=folder_data['id'],
-                        defaults={
-                            'name': folder_data.get('name', ''),
-                            'group': group,
-                            'parent_id': None,  # Will update hierarchically later
-                        }
-                    )
-                    summary['personal_folder_count'] += 1
-            except Exception as e:
-                summary['errors'].append(f"Failed to sync folders for group '{group_data.get('name', '')}': {str(e)}")
+                for group_data in _fetch_all_pages(groups_url, access_token):
+                    if group_data['id'] == group.mendeley_id:
+                        group.name = group_data.get('name', '')
+                        group.owner_name = group_data.get('ownerName', '')
+                        group.description = group_data.get('description', '')
+                        group.save()
+                        summary['group_count'] += 1
+                        
+                        # Fetch and upsert folders within this group
+                        try:
+                            group_folders_url = f'{MENDELEY_API_BASE_URL}/groups/{group_data["id"]}/folders?limit=100'
+                            
+                            for folder_data in _fetch_all_pages(group_folders_url, access_token):
+                                folder, _ = Folder.objects.update_or_create(
+                                    mendeley_id=folder_data['id'],
+                                    defaults={
+                                        'name': folder_data.get('name', ''),
+                                        'group': group,
+                                        'parent_id': None,
+                                    }
+                                )
+                                summary['personal_folder_count'] += 1
+                        except Exception as e:
+                            summary['errors'].append(f"Failed to sync folders for group '{group.name}': {str(e)}")
+                        break
+            except Group.DoesNotExist:
+                summary['errors'].append(f"Group with id {group_id} not found.")
+        else:
+            # Sync all enabled groups
+            groups_url = f'{MENDELEY_API_BASE_URL}/groups?limit=100'
+            
+            for group_data in _fetch_all_pages(groups_url, access_token):
+                group, _ = Group.objects.update_or_create(
+                    mendeley_id=group_data['id'],
+                    defaults={
+                        'name': group_data.get('name', ''),
+                        'owner_name': group_data.get('ownerName', ''),
+                        'description': group_data.get('description', ''),
+                    }
+                )
+                
+                # Only sync this group's folders if sync_enabled is True, unless we're syncing everything
+                if group.sync_enabled or (folder_id is None and group_id is None):
+                    summary['group_count'] += 1
+                    
+                    # Fetch and upsert folders within this group
+                    try:
+                        group_folders_url = f'{MENDELEY_API_BASE_URL}/groups/{group_data["id"]}/folders?limit=100'
+                        
+                        for folder_data in _fetch_all_pages(group_folders_url, access_token):
+                            folder, _ = Folder.objects.update_or_create(
+                                mendeley_id=folder_data['id'],
+                                defaults={
+                                    'name': folder_data.get('name', ''),
+                                    'group': group,
+                                    'parent_id': None,
+                                }
+                            )
+                            summary['personal_folder_count'] += 1
+                    except Exception as e:
+                        summary['errors'].append(f"Failed to sync folders for group '{group_data.get('name', '')}': {str(e)}")
     
     except Exception as e:
         summary['errors'].append(f"Failed to sync groups: {str(e)}")
     
     # ============ SYNC PERSONAL FOLDERS ============
     try:
-        personal_folders_map = {}  # mendeley_id -> Folder object
+        personal_folders_map = {}
         folders_url = f'{MENDELEY_API_BASE_URL}/folders?limit=100'
         
         for folder_data in _fetch_all_pages(folders_url, access_token):
@@ -269,8 +312,8 @@ def sync_library(download_pdfs=True, organize_by='folder'):
                 mendeley_id=folder_data['id'],
                 defaults={
                     'name': folder_data.get('name', ''),
-                    'group': None,  # Personal folder has no group
-                    'parent_id': None,  # Will update hierarchically later
+                    'group': None,
+                    'parent_id': None,
                 }
             )
             personal_folders_map[folder_data['id']] = folder
@@ -293,6 +336,35 @@ def sync_library(download_pdfs=True, organize_by='folder'):
     try:
         documents_url = f'{MENDELEY_API_BASE_URL}/documents?limit=100'
         
+        # Build the list of folder IDs to sync
+        folders_to_sync = set()
+        if folder_id:
+            # Sync documents only for a specific personal folder
+            try:
+                folder = Folder.objects.get(id=folder_id, group__isnull=True)
+                folders_to_sync.add(folder.mendeley_id)
+            except Folder.DoesNotExist:
+                summary['errors'].append(f"Personal folder with id {folder_id} not found.")
+        elif group_id:
+            # Sync documents only for folders in a specific group
+            try:
+                group = Group.objects.get(id=group_id)
+                folders_to_sync.update(
+                    group.folders.values_list('mendeley_id', flat=True)
+                )
+            except Group.DoesNotExist:
+                summary['errors'].append(f"Group with id {group_id} not found.")
+        else:
+            # Sync documents for all enabled folders and groups
+            # Include personal folders with sync_enabled = True
+            folders_to_sync.update(
+                Folder.objects.filter(sync_enabled=True, group__isnull=True).values_list('mendeley_id', flat=True)
+            )
+            # Include folders from enabled groups
+            folders_to_sync.update(
+                Folder.objects.filter(group__sync_enabled=True).values_list('mendeley_id', flat=True)
+            )
+        
         for doc_data in _fetch_all_pages(documents_url, access_token):
             document, created = Document.objects.update_or_create(
                 mendeley_id=doc_data['id'],
@@ -304,18 +376,34 @@ def sync_library(download_pdfs=True, organize_by='folder'):
                     'abstract': doc_data.get('abstract', ''),
                 }
             )
-            summary['synced_count'] += 1
             
-            # Link folders to document
-            if 'folder_uuids' in doc_data:
-                folder_ids = []
-                for folder_uuid in doc_data['folder_uuids']:
-                    if folder_uuid in personal_folders_map:
-                        folder_ids.append(personal_folders_map[folder_uuid].id)
-                document.folders.set(folder_ids)
+            # Only update folder links if syncing specific folders or doing full sync
+            if folder_id or group_id or not (folder_id is None and group_id is None):
+                # Link folders to document
+                if 'folder_uuids' in doc_data:
+                    folder_ids = []
+                    for folder_uuid in doc_data['folder_uuids']:
+                        if folder_uuid in personal_folders_map:
+                            folder = personal_folders_map[folder_uuid]
+                            # Only link if this folder is in our sync list
+                            if not folders_to_sync or folder.mendeley_id in folders_to_sync:
+                                folder_ids.append(folder.id)
+                    if folder_ids:
+                        document.folders.set(folder_ids)
+                        summary['synced_count'] += 1
+            else:
+                # Full sync - link all folders
+                if 'folder_uuids' in doc_data:
+                    folder_ids = []
+                    for folder_uuid in doc_data['folder_uuids']:
+                        if folder_uuid in personal_folders_map:
+                            folder_ids.append(personal_folders_map[folder_uuid].id)
+                    if folder_ids:
+                        document.folders.set(folder_ids)
+                summary['synced_count'] += 1
             
             # Download PDF if requested
-            if download_pdfs:
+            if download_pdfs and (folder_id or group_id or not (folder_id is None and group_id is None)):
                 try:
                     files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
                     headers = {'Authorization': f'Bearer {access_token}'}
@@ -345,7 +433,7 @@ def sync_library(download_pdfs=True, organize_by='folder'):
                             )
                             
                             summary['downloaded_count'] += 1
-                            break  # Only download the first PDF
+                            break
                 
                 except Exception as e:
                     summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")

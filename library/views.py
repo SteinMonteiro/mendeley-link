@@ -128,31 +128,55 @@ def mendeley_callback(request):
 def trigger_sync(request):
     """
     Trigger library sync and PDF organization.
-    Syncs both personal folders and groups.
+    
+    Can sync the entire library or specific folders/groups based on parameters.
+    
+    POST parameters:
+        - organize_by: 'folder' or 'year' for PDF organization
+        - folder_id: (optional) specific personal folder to sync
+        - group_id: (optional) specific group to sync
     """
     organize_by = request.POST.get('organize_by', 'folder')
+    folder_id = request.POST.get('folder_id')
+    group_id = request.POST.get('group_id')
     
     if organize_by not in ['folder', 'year']:
         messages.error(request, "Invalid organize_by value.")
         return redirect('dashboard')
     
+    # Convert to int if provided
+    folder_id = int(folder_id) if folder_id else None
+    group_id = int(group_id) if group_id else None
+    
     try:
-        summary = sync_library(download_pdfs=True, organize_by=organize_by)
+        summary = sync_library(download_pdfs=True, organize_by=organize_by, folder_id=folder_id, group_id=group_id)
+        
+        sync_target = "entire library"
+        if folder_id:
+            try:
+                folder = Folder.objects.get(id=folder_id)
+                sync_target = f"folder '{folder.name}'"
+            except Folder.DoesNotExist:
+                pass
+        elif group_id:
+            try:
+                group = Group.objects.get(id=group_id)
+                sync_target = f"group '{group.name}'"
+            except Group.DoesNotExist:
+                pass
         
         if summary['errors']:
             error_msg = '; '.join(summary['errors'][:3])  # Show first 3 errors
             messages.warning(
                 request,
-                f"Sync completed with issues. Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs, synced {summary['group_count']} groups, "
-                f"{summary['personal_folder_count']} folders. Errors: {error_msg}"
+                f"Sync completed with issues for {sync_target}. Synced {summary['synced_count']} documents, "
+                f"downloaded {summary['downloaded_count']} PDFs. Errors: {error_msg}"
             )
         else:
             messages.success(
                 request,
-                f"✓ Sync complete! Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs, {summary['group_count']} groups, "
-                f"{summary['personal_folder_count']} folders."
+                f"✓ Sync complete for {sync_target}! Synced {summary['synced_count']} documents, "
+                f"downloaded {summary['downloaded_count']} PDFs."
             )
     except Exception as e:
         messages.error(request, f"Sync failed: {str(e)}")

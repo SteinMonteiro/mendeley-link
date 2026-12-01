@@ -21,6 +21,7 @@ class Group(models.Model):
     owner_name = models.CharField(max_length=255, blank=True)
     description = models.TextField(blank=True)
     synced_at = models.DateTimeField(auto_now=True)
+    sync_enabled = models.BooleanField(default=False, help_text='Whether to include this group in sync operations')
 
     def __str__(self):
         return f"🤝 {self.name}"
@@ -45,6 +46,7 @@ class Folder(models.Model):
         related_name='children'
     )
     synced_at = models.DateTimeField(auto_now=True)
+    sync_enabled = models.BooleanField(default=False, help_text='Whether to include this folder in sync operations')
 
     def __str__(self):
         prefix = "🤝" if self.group else "📁"

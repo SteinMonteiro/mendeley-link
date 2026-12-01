@@ -73,6 +73,35 @@
         font-weight: 600;
     }
     
+    .sidebar-list li > div {
+        border-bottom: 1px solid #ecf0f1;
+        margin: 0;
+    }
+    
+    .sidebar-list li:last-child > div {
+        border-bottom: none;
+    }
+    
+    .sidebar-list li > div:hover {
+        background-color: #f8f9fa;
+    }
+    
+    .sidebar-list li > div:hover .btn-outline-primary {
+        opacity: 1;
+    }
+    
+    .sidebar-list .btn-outline-primary {
+        opacity: 0.6;
+        transition: opacity 0.2s ease;
+    }
+    
+    .sidebar-list .btn-outline-primary:hover {
+        opacity: 1;
+        background-color: #3498db;
+        border-color: #3498db;
+        color: white;
+    }
+    
     .action-card {
         background-color: white;
         border-radius: 8px;
@@ -438,13 +467,23 @@
                         {% if personal_folders %}
                             {% for folder in personal_folders %}
                                 <li>
-                                    <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
-                                       class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}">
-                                        <span>
-                                            <i class="bi bi-folder me-2"></i>{{ folder.name }}
-                                        </span>
-                                        <span class="sidebar-badge">{{ folder.doc_count }}</span>
-                                    </a>
+                                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 0.5rem;">
+                                        <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
+                                           class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}" style="flex: 1; margin: 0; padding: 0.875rem;">
+                                            <span>
+                                                <i class="bi bi-folder me-2"></i>{{ folder.name }}
+                                            </span>
+                                            <span class="sidebar-badge">{{ folder.doc_count }}</span>
+                                        </a>
+                                        <form method="post" action="{% url 'trigger_sync' %}" style="display: flex; align-items: center; padding-right: 0.5rem;">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="folder_id" value="{{ folder.id }}">
+                                            <input type="hidden" name="organize_by" value="folder">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Sync this folder" style="padding: 0.4rem 0.6rem; font-size: 0.8rem;">
+                                                <i class="bi bi-arrow-clockwise"></i>
+                                            </button>
+                                        </form>
+                                    </div>
                                 </li>
                             {% endfor %}
                         {% endif %}
@@ -461,16 +500,26 @@
                         <ul class="sidebar-list">
                             {% for group in groups %}
                                 <li>
-                                    <a href="?group={{ group.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
-                                       class="sidebar-item {% if selected_group|add:0 == group.id %}active{% endif %}">
-                                        <span>
-                                            <i class="bi bi-people-fill me-2"></i><strong>{{ group.name }}</strong>
-                                            {% if group.owner_name %}
-                                                <small class="d-block" style="color: #7f8c8d; margin-top: 0.25rem;">{{ group.owner_name }}</small>
-                                            {% endif %}
-                                        </span>
-                                        <span class="sidebar-badge">{{ group.doc_count }}</span>
-                                    </a>
+                                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 0.5rem;">
+                                        <a href="?group={{ group.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
+                                           class="sidebar-item {% if selected_group|add:0 == group.id %}active{% endif %}" style="flex: 1; margin: 0; padding: 0.875rem;">
+                                            <span>
+                                                <i class="bi bi-people-fill me-2"></i><strong>{{ group.name }}</strong>
+                                                {% if group.owner_name %}
+                                                    <small class="d-block" style="color: #7f8c8d; margin-top: 0.25rem;">{{ group.owner_name }}</small>
+                                                {% endif %}
+                                            </span>
+                                            <span class="sidebar-badge">{{ group.doc_count }}</span>
+                                        </a>
+                                        <form method="post" action="{% url 'trigger_sync' %}" style="display: flex; align-items: center; padding-right: 0.5rem;">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="group_id" value="{{ group.id }}">
+                                            <input type="hidden" name="organize_by" value="folder">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Sync this group" style="padding: 0.4rem 0.6rem; font-size: 0.8rem;">
+                                                <i class="bi bi-arrow-clockwise"></i>
+                                            </button>
+                                        </form>
+                                    </div>
                                 </li>
                             {% endfor %}
                         </ul>
