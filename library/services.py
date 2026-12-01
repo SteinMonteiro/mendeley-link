@@ -1,0 +1,314 @@
+import os
+import re
+import requests
+from urllib.parse import urlencode, urlparse
+from datetime import datetime, timedelta
+from django.conf import settings
+from django.utils import timezone
+from .models import MendeleyToken, Folder, Document
+
+
+MENDELEY_API_BASE_URL = 'https://api.mendeley.com'
+MENDELEY_AUTHORIZE_URL = f'{MENDELEY_API_BASE_URL}/oauth/authorize'
+MENDELEY_TOKEN_URL = f'{MENDELEY_API_BASE_URL}/oauth/token'
+
+
+def get_authorization_url():
+    """
+    Build the Mendeley OAuth 2.0 login URL.
+    
+    Returns:
+        str: The authorization URL for user login.
+    """
+    params = {
+        'client_id': settings.MENDELEY_CLIENT_ID,
+        'redirect_uri': settings.MENDELEY_REDIRECT_URI,
+        'scope': 'all',
+        'response_type': 'code',
+    }
+    return f"{MENDELEY_AUTHORIZE_URL}?{urlencode(params)}"
+
+
+def exchange_code_for_token(code):
+    """
+    Exchange the OAuth 2.0 callback code for access and refresh tokens.
+    
+    Args:
+        code (str): The authorization code from the callback.
+        
+    Returns:
+        MendeleyToken: The created or updated token record.
+        
+    Raises:
+        requests.RequestException: If the token exchange fails.
+    """
+    data = {
+        'grant_type': 'authorization_code',
+        'code': code,
+        'client_id': settings.MENDELEY_CLIENT_ID,
+        'client_secret': settings.MENDELEY_CLIENT_SECRET,
+        'redirect_uri': settings.MENDELEY_REDIRECT_URI,
+    }
+    
+    response = requests.post(MENDELEY_TOKEN_URL, data=data)
+    response.raise_for_status()
+    
+    token_data = response.json()
+    expires_at = timezone.now() + timedelta(seconds=token_data['expires_in'])
+    
+    # Save or update the singleton token record
+    token, _ = MendeleyToken.objects.update_or_create(
+        pk=1,
+        defaults={
+            'access_token': token_data['access_token'],
+            'refresh_token': token_data['refresh_token'],
+            'expires_at': expires_at,
+        }
+    )
+    return token
+
+
+def refresh_access_token():
+    """
+    Refresh the access token using the refresh token.
+    
+    Returns:
+        MendeleyToken: The updated token record.
+        
+    Raises:
+        requests.RequestException: If the token refresh fails.
+        MendeleyToken.DoesNotExist: If no token exists in the database.
+    """
+    token = MendeleyToken.objects.get(pk=1)
+    
+    data = {
+        'grant_type': 'refresh_token',
+        'refresh_token': token.refresh_token,
+        'client_id': settings.MENDELEY_CLIENT_ID,
+        'client_secret': settings.MENDELEY_CLIENT_SECRET,
+    }
+    
+    response = requests.post(MENDELEY_TOKEN_URL, data=data)
+    response.raise_for_status()
+    
+    token_data = response.json()
+    expires_at = timezone.now() + timedelta(seconds=token_data['expires_in'])
+    
+    token.access_token = token_data['access_token']
+    token.refresh_token = token_data.get('refresh_token', token.refresh_token)
+    token.expires_at = expires_at
+    token.save()
+    
+    return token
+
+
+def get_valid_access_token():
+    """
+    Get a valid access token, refreshing if necessary.
+    
+    Returns:
+        str: A valid access token.
+        
+    Raises:
+        MendeleyToken.DoesNotExist: If no token exists in the database.
+        requests.RequestException: If token refresh fails.
+    """
+    token = MendeleyToken.objects.get(pk=1)
+    
+    if token.is_expired():
+        token = refresh_access_token()
+    
+    return token.access_token
+
+
+def _fetch_all_pages(url, access_token):
+    """
+    Fetch all pages from a paginated API endpoint following Link headers.
+    
+    Args:
+        url (str): The initial API endpoint URL.
+        access_token (str): The OAuth access token.
+        
+    Yields:
+        dict: Each item from the paginated results.
+    """
+    headers = {'Authorization': f'Bearer {access_token}'}
+    
+    while url:
+        response = requests.get(url, headers=headers)
+        response.raise_for_status()
+        
+        data = response.json()
+        items = data if isinstance(data, list) else data.get('items', [])
+        
+        for item in items:
+            yield item
+        
+        # Check for next page in Link header
+        url = None
+        link_header = response.headers.get('Link', '')
+        if link_header:
+            for link in link_header.split(','):
+                if 'rel="next"' in link:
+                    # Extract URL from <url>
+                    match = re.search(r'<([^>]+)>', link)
+                    if match:
+                        url = match.group(1)
+                    break
+
+
+def _sanitize_filename(title):
+    """
+    Sanitize a document title for use as a filename.
+    
+    Args:
+        title (str): The document title.
+        
+    Returns:
+        str: A safe filename.
+    """
+    # Remove invalid filename characters
+    filename = re.sub(r'[<>:"/\\|?*]', '', title)
+    # Replace spaces with underscores
+    filename = re.sub(r'\s+', '_', filename)
+    # Limit length
+    filename = filename[:200]
+    return filename or 'document'
+
+
+def _get_organize_path(folder_name, year, organize_by):
+    """
+    Build the subdirectory path for PDF organization.
+    
+    Args:
+        folder_name (str or None): The Mendeley folder name.
+        year (int or None): The document year.
+        organize_by (str): Either 'folder' or 'year'.
+        
+    Returns:
+        str: The subdirectory path (or empty string for root).
+    """
+    if organize_by == 'year':
+        return f"{year}/" if year else "Unfiled/"
+    else:  # organize_by == 'folder'
+        return f"{folder_name}/" if folder_name else "Unfiled/"
+
+
+def sync_library(download_pdfs=True, organize_by='folder'):
+    """
+    Synchronize the entire Mendeley library with the database.
+    
+    Args:
+        download_pdfs (bool): Whether to download PDF files. Defaults to True.
+        organize_by (str): How to organize PDFs: 'folder' or 'year'. Defaults to 'folder'.
+        
+    Returns:
+        dict: Summary with keys:
+            - synced_count: Number of documents synced
+            - downloaded_count: Number of PDFs downloaded
+            - errors: List of error messages
+    """
+    summary = {
+        'synced_count': 0,
+        'downloaded_count': 0,
+        'errors': [],
+    }
+    
+    try:
+        access_token = get_valid_access_token()
+    except Exception as e:
+        summary['errors'].append(f"Failed to get access token: {str(e)}")
+        return summary
+    
+    # Fetch and upsert folders
+    try:
+        folders_map = {}  # mendeley_id -> Folder object
+        folders_url = f'{MENDELEY_API_BASE_URL}/folders?limit=100'
+        
+        for folder_data in _fetch_all_pages(folders_url, access_token):
+            folder, _ = Folder.objects.update_or_create(
+                mendeley_id=folder_data['id'],
+                defaults={
+                    'name': folder_data['name'],
+                    'parent_id': None,  # Will update hierarchically later
+                }
+            )
+            folders_map[folder_data['id']] = folder
+        
+        # Update parent relationships
+        folders_url = f'{MENDELEY_API_BASE_URL}/folders?limit=100'
+        for folder_data in _fetch_all_pages(folders_url, access_token):
+            if 'parent_id' in folder_data and folder_data['parent_id']:
+                folder = folders_map[folder_data['id']]
+                folder.parent_id = folders_map.get(folder_data['parent_id']).id if folder_data['parent_id'] in folders_map else None
+                folder.save()
+    
+    except Exception as e:
+        summary['errors'].append(f"Failed to sync folders: {str(e)}")
+        return summary
+    
+    # Fetch and upsert documents
+    try:
+        documents_url = f'{MENDELEY_API_BASE_URL}/documents?limit=100'
+        
+        for doc_data in _fetch_all_pages(documents_url, access_token):
+            document, created = Document.objects.update_or_create(
+                mendeley_id=doc_data['id'],
+                defaults={
+                    'title': doc_data.get('title', ''),
+                    'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
+                                         for a in doc_data.get('authors', [])]),
+                    'year': doc_data.get('year'),
+                    'abstract': doc_data.get('abstract', ''),
+                }
+            )
+            summary['synced_count'] += 1
+            
+            # Link folders to document
+            if 'folder_uuids' in doc_data:
+                folder_ids = []
+                for folder_uuid in doc_data['folder_uuids']:
+                    if folder_uuid in folders_map:
+                        folder_ids.append(folders_map[folder_uuid].id)
+                document.folders.set(folder_ids)
+            
+            # Download PDF if requested
+            if download_pdfs:
+                try:
+                    files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
+                    headers = {'Authorization': f'Bearer {access_token}'}
+                    
+                    for file_data in _fetch_all_pages(files_url, access_token):
+                        if file_data.get('file_format') == 'PDF':
+                            # Download PDF
+                            pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
+                            pdf_response = requests.get(pdf_url, headers=headers)
+                            pdf_response.raise_for_status()
+                            
+                            # Determine save path
+                            if document.folders.exists():
+                                folder_name = document.folders.first().name
+                            else:
+                                folder_name = None
+                            
+                            subdir = _get_organize_path(folder_name, document.year, organize_by)
+                            filename = f"{_sanitize_filename(document.title)}.pdf"
+                            
+                            # Save file to Django FileField
+                            from django.core.files.base import ContentFile
+                            document.pdf_file.save(
+                                f"{subdir}{filename}",
+                                ContentFile(pdf_response.content),
+                                save=True
+                            )
+                            
+                            summary['downloaded_count'] += 1
+                            break  # Only download the first PDF
+                
+                except Exception as e:
+                    summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
+    
+    except Exception as e:
+        summary['errors'].append(f"Failed to sync documents: {str(e)}")
+    
+    return summary

@@ -1,3 +1,143 @@
-from django.shortcuts import render
+from django.shortcuts import render, redirect
+from django.contrib import messages
+from django.core.paginator import Paginator
+from django.db.models import Q
+from django.views.decorators.http import require_http_methods
+from django.contrib.auth.decorators import login_required
+from library.models import MendeleyToken, Folder, Document
+from library.services import (
+    get_authorization_url,
+    exchange_code_for_token,
+    sync_library,
+)
 
-# Create your views here.
+
+@require_http_methods(['GET'])
+def dashboard(request):
+    """
+    Display the dashboard with connection status, search, filters, and documents.
+    """
+    # Check connection status
+    has_token = MendeleyToken.objects.filter(pk=1).exists()
+    
+    # Get search query
+    search_query = request.GET.get('search', '').strip()
+    
+    # Get filter parameters
+    folder_id = request.GET.get('folder')
+    year = request.GET.get('year')
+    
+    # Build queryset
+    documents = Document.objects.all().select_related().prefetch_related('folders').order_by('-synced_at')
+    
+    # Apply search filter
+    if search_query:
+        documents = documents.filter(
+            Q(title__icontains=search_query) |
+            Q(authors__icontains=search_query)
+        )
+    
+    # Apply folder filter
+    if folder_id:
+        documents = documents.filter(folders__id=folder_id)
+    
+    # Apply year filter
+    if year:
+        documents = documents.filter(year=year)
+    
+    # Remove duplicates if multiple filters are applied
+    documents = documents.distinct()
+    
+    # Get unique years for year filter
+    years = sorted(
+        Document.objects.exclude(year__isnull=True)
+        .values_list('year', flat=True)
+        .distinct()
+    )
+    
+    # Get folders for sidebar filter
+    folders = Folder.objects.all().order_by('name')
+    
+    # Paginate results
+    paginator = Paginator(documents, 20)
+    page_number = request.GET.get('page', 1)
+    page_obj = paginator.get_page(page_number)
+    
+    context = {
+        'has_token': has_token,
+        'search_query': search_query,
+        'page_obj': page_obj,
+        'folders': folders,
+        'years': years,
+        'selected_folder': folder_id,
+        'selected_year': year,
+    }
+    
+    return render(request, 'library/dashboard.html', context)
+
+
+@require_http_methods(['GET'])
+def mendeley_login(request):
+    """
+    Redirect user to Mendeley OAuth login.
+    """
+    authorization_url = get_authorization_url()
+    return redirect(authorization_url)
+
+
+@require_http_methods(['GET'])
+def mendeley_callback(request):
+    """
+    Handle OAuth callback from Mendeley.
+    """
+    code = request.GET.get('code')
+    error = request.GET.get('error')
+    
+    if error:
+        messages.error(request, f"Mendeley login failed: {error}")
+        return redirect('dashboard')
+    
+    if not code:
+        messages.error(request, "No authorization code received from Mendeley.")
+        return redirect('dashboard')
+    
+    try:
+        exchange_code_for_token(code)
+        messages.success(request, "Successfully connected to Mendeley! Your library is ready to sync.")
+    except Exception as e:
+        messages.error(request, f"Failed to exchange code for token: {str(e)}")
+    
+    return redirect('dashboard')
+
+
+@require_http_methods(['POST'])
+def trigger_sync(request):
+    """
+    Trigger library sync and PDF organization.
+    """
+    organize_by = request.POST.get('organize_by', 'folder')
+    
+    if organize_by not in ['folder', 'year']:
+        messages.error(request, "Invalid organize_by value.")
+        return redirect('dashboard')
+    
+    try:
+        summary = sync_library(download_pdfs=True, organize_by=organize_by)
+        
+        if summary['errors']:
+            error_msg = '; '.join(summary['errors'][:3])  # Show first 3 errors
+            messages.warning(
+                request,
+                f"Sync completed with issues. Synced {summary['synced_count']} documents, "
+                f"downloaded {summary['downloaded_count']} PDFs. Errors: {error_msg}"
+            )
+        else:
+            messages.success(
+                request,
+                f"✓ Sync complete! Synced {summary['synced_count']} documents, "
+                f"downloaded {summary['downloaded_count']} PDFs."
+            )
+    except Exception as e:
+        messages.error(request, f"Sync failed: {str(e)}")
+    
+    return redirect('dashboard')
