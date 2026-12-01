@@ -1,10 +1,10 @@
 from django.shortcuts import render, redirect
 from django.contrib import messages
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Q, Count
 from django.views.decorators.http import require_http_methods
 from django.contrib.auth.decorators import login_required
-from library.models import MendeleyToken, Folder, Document
+from library.models import MendeleyToken, Group, Folder, Document
 from library.services import (
     get_authorization_url,
     exchange_code_for_token,
@@ -16,6 +16,7 @@ from library.services import (
 def dashboard(request):
     """
     Display the dashboard with connection status, search, filters, and documents.
+    Shows personal folders and groups separately.
     """
     # Check connection status
     has_token = MendeleyToken.objects.filter(pk=1).exists()
@@ -25,6 +26,7 @@ def dashboard(request):
     
     # Get filter parameters
     folder_id = request.GET.get('folder')
+    group_id = request.GET.get('group')
     year = request.GET.get('year')
     
     # Build queryset
@@ -41,6 +43,10 @@ def dashboard(request):
     if folder_id:
         documents = documents.filter(folders__id=folder_id)
     
+    # Apply group filter (documents linked to folders in a group)
+    if group_id:
+        documents = documents.filter(folders__group__id=group_id)
+    
     # Apply year filter
     if year:
         documents = documents.filter(year=year)
@@ -55,8 +61,14 @@ def dashboard(request):
         .distinct()
     )
     
-    # Get folders for sidebar filter
-    folders = Folder.objects.all().order_by('name')
+    # Get personal folders and groups with document counts
+    personal_folders = Folder.objects.filter(group__isnull=True).annotate(
+        doc_count=Count('documents', distinct=True)
+    ).order_by('name')
+    
+    groups = Group.objects.annotate(
+        doc_count=Count('folders__documents', distinct=True)
+    ).order_by('name')
     
     # Paginate results
     paginator = Paginator(documents, 20)
@@ -67,9 +79,11 @@ def dashboard(request):
         'has_token': has_token,
         'search_query': search_query,
         'page_obj': page_obj,
-        'folders': folders,
+        'personal_folders': personal_folders,
+        'groups': groups,
         'years': years,
         'selected_folder': folder_id,
+        'selected_group': group_id,
         'selected_year': year,
     }
     
@@ -114,6 +128,7 @@ def mendeley_callback(request):
 def trigger_sync(request):
     """
     Trigger library sync and PDF organization.
+    Syncs both personal folders and groups.
     """
     organize_by = request.POST.get('organize_by', 'folder')
     
@@ -129,13 +144,15 @@ def trigger_sync(request):
             messages.warning(
                 request,
                 f"Sync completed with issues. Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs. Errors: {error_msg}"
+                f"downloaded {summary['downloaded_count']} PDFs, synced {summary['group_count']} groups, "
+                f"{summary['personal_folder_count']} folders. Errors: {error_msg}"
             )
         else:
             messages.success(
                 request,
                 f"✓ Sync complete! Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs."
+                f"downloaded {summary['downloaded_count']} PDFs, {summary['group_count']} groups, "
+                f"{summary['personal_folder_count']} folders."
             )
     except Exception as e:
         messages.error(request, f"Sync failed: {str(e)}")

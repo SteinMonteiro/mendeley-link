@@ -15,9 +15,28 @@ class MendeleyToken(models.Model):
         return f"MendeleyToken (expires at {self.expires_at})"
 
 
+class Group(models.Model):
+    mendeley_id = models.CharField(max_length=255, unique=True)
+    name = models.CharField(max_length=255)
+    owner_name = models.CharField(max_length=255, blank=True)
+    description = models.TextField(blank=True)
+    synced_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"🤝 {self.name}"
+
+
 class Folder(models.Model):
     mendeley_id = models.CharField(max_length=255, unique=True)
     name = models.CharField(max_length=255)
+    group = models.ForeignKey(
+        Group,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name='folders',
+        help_text='If set, this folder belongs to a group. If null, it is a personal folder.'
+    )
     parent = models.ForeignKey(
         'self',
         null=True,
@@ -25,9 +44,11 @@ class Folder(models.Model):
         on_delete=models.CASCADE,
         related_name='children'
     )
+    synced_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return self.name
+        prefix = "🤝" if self.group else "📁"
+        return f"{prefix} {self.name}"
 
 
 class Document(models.Model):

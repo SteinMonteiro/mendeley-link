@@ -420,46 +420,62 @@
         <div class="row g-4">
             <!-- Left Sidebar -->
             <div class="col-lg-3">
-                <!-- Folders Card -->
+                <!-- Personal Folders Card -->
                 <div class="sidebar-card">
                     <div class="sidebar-header">
                         <i class="bi bi-folder2"></i>
-                        Folders
+                        My Collections
                     </div>
                     <ul class="sidebar-list">
                         <li>
-                            <a href="?" class="sidebar-item {% if not selected_folder and not search_query %}active{% endif %}">
+                            <a href="?" class="sidebar-item {% if not selected_folder and not selected_group and not search_query %}active{% endif %}">
                                 <span>
                                     <i class="bi bi-collection me-2"></i>All Documents
                                 </span>
                                 <span class="sidebar-badge">{{ page_obj.paginator.count }}</span>
                             </a>
                         </li>
-                        {% if folders %}
-                            {% for folder in folders %}
-                                {% with doc_count=folder.documents.count %}
-                                    <li>
-                                        <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
-                                           class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}">
-                                            <span>
-                                                <i class="bi bi-folder me-2"></i>{{ folder.name }}
-                                            </span>
-                                            <span class="sidebar-badge">{{ doc_count }}</span>
-                                        </a>
-                                    </li>
-                                {% endwith %}
+                        {% if personal_folders %}
+                            {% for folder in personal_folders %}
+                                <li>
+                                    <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
+                                       class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}">
+                                        <span>
+                                            <i class="bi bi-folder me-2"></i>{{ folder.name }}
+                                        </span>
+                                        <span class="sidebar-badge">{{ folder.doc_count }}</span>
+                                    </a>
+                                </li>
                             {% endfor %}
                         {% endif %}
-                        <li>
-                            <a href="?folder=" class="sidebar-item {% if selected_folder == '' %}active{% endif %}">
-                                <span>
-                                    <i class="bi bi-inbox me-2"></i>Unfiled
-                                </span>
-                                <span class="sidebar-badge">0</span>
-                            </a>
-                        </li>
                     </ul>
                 </div>
+
+                <!-- Groups Card -->
+                {% if groups %}
+                    <div class="sidebar-card">
+                        <div class="sidebar-header">
+                            <i class="bi bi-people"></i>
+                            Group Libraries
+                        </div>
+                        <ul class="sidebar-list">
+                            {% for group in groups %}
+                                <li>
+                                    <a href="?group={{ group.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
+                                       class="sidebar-item {% if selected_group|add:0 == group.id %}active{% endif %}">
+                                        <span>
+                                            <i class="bi bi-people-fill me-2"></i><strong>{{ group.name }}</strong>
+                                            {% if group.owner_name %}
+                                                <small class="d-block" style="color: #7f8c8d; margin-top: 0.25rem;">{{ group.owner_name }}</small>
+                                            {% endif %}
+                                        </span>
+                                        <span class="sidebar-badge">{{ group.doc_count }}</span>
+                                    </a>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                {% endif %}
             </div>
             
             <!-- Main Content -->
