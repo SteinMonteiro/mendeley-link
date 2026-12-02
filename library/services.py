@@ -334,10 +334,10 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
     
     # ============ SYNC DOCUMENTS ============
     try:
-        documents_url = f'{MENDELEY_API_BASE_URL}/documents?limit=100'
-        
         # Build the list of folder IDs to sync
         folders_to_sync = set()
+        group_object = None
+        
         if folder_id:
             # Sync documents only for a specific personal folder
             try:
@@ -345,15 +345,17 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                 folders_to_sync.add(folder.mendeley_id)
             except Folder.DoesNotExist:
                 summary['errors'].append(f"Personal folder with id {folder_id} not found.")
+                folders_to_sync = set()
         elif group_id:
             # Sync documents only for folders in a specific group
             try:
-                group = Group.objects.get(id=group_id)
+                group_object = Group.objects.get(id=group_id)
                 folders_to_sync.update(
-                    group.folders.values_list('mendeley_id', flat=True)
+                    group_object.folders.values_list('mendeley_id', flat=True)
                 )
             except Group.DoesNotExist:
                 summary['errors'].append(f"Group with id {group_id} not found.")
+                folders_to_sync = set()
         else:
             # Sync documents for all enabled folders and groups
             # Include personal folders with sync_enabled = True
@@ -365,78 +367,63 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                 Folder.objects.filter(group__sync_enabled=True).values_list('mendeley_id', flat=True)
             )
         
-        for doc_data in _fetch_all_pages(documents_url, access_token):
-            document, created = Document.objects.update_or_create(
-                mendeley_id=doc_data['id'],
-                defaults={
-                    'title': doc_data.get('title', ''),
-                    'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
-                                         for a in doc_data.get('authors', [])]),
-                    'year': doc_data.get('year'),
-                    'abstract': doc_data.get('abstract', ''),
-                }
-            )
-            
-            # Only update folder links if syncing specific folders or doing full sync
-            if folder_id or group_id or not (folder_id is None and group_id is None):
-                # Link folders to document
-                if 'folder_uuids' in doc_data:
-                    folder_ids = []
-                    for folder_uuid in doc_data['folder_uuids']:
-                        if folder_uuid in personal_folders_map:
-                            folder = personal_folders_map[folder_uuid]
-                            # Only link if this folder is in our sync list
-                            if not folders_to_sync or folder.mendeley_id in folders_to_sync:
-                                folder_ids.append(folder.id)
-                    if folder_ids:
-                        document.folders.set(folder_ids)
-                        summary['synced_count'] += 1
-            else:
-                # Full sync - link all folders
-                if 'folder_uuids' in doc_data:
-                    folder_ids = []
-                    for folder_uuid in doc_data['folder_uuids']:
-                        if folder_uuid in personal_folders_map:
-                            folder_ids.append(personal_folders_map[folder_uuid].id)
-                    if folder_ids:
-                        document.folders.set(folder_ids)
-                summary['synced_count'] += 1
-            
-            # Download PDF if requested
-            if download_pdfs and (folder_id or group_id or not (folder_id is None and group_id is None)):
+        # Fetch documents only from the folders we need to sync
+        if folders_to_sync:
+            # Fetch documents folder by folder to avoid massive pagination
+            for folder_mendeley_id in folders_to_sync:
                 try:
-                    files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
-                    headers = {'Authorization': f'Bearer {access_token}'}
+                    # Use folder-specific endpoint to fetch only documents in this folder
+                    documents_url = f'{MENDELEY_API_BASE_URL}/folders/{folder_mendeley_id}/documents?limit=100'
                     
-                    for file_data in _fetch_all_pages(files_url, access_token):
-                        if file_data.get('file_format') == 'PDF':
-                            # Download PDF
-                            pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
-                            pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
-                            pdf_response.raise_for_status()
+                    for doc_data in _fetch_all_pages(documents_url, access_token):
+                        document, created = Document.objects.update_or_create(
+                            mendeley_id=doc_data['id'],
+                            defaults={
+                                'title': doc_data.get('title', ''),
+                                'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
+                                                     for a in doc_data.get('authors', [])]),
+                                'year': doc_data.get('year'),
+                                'abstract': doc_data.get('abstract', ''),
+                            }
+                        )
+                        
+                        # Link folder to document
+                        folder_obj = Folder.objects.get(mendeley_id=folder_mendeley_id)
+                        document.folders.add(folder_obj)
+                        summary['synced_count'] += 1
+                        
+                        # Download PDF if requested
+                        if download_pdfs:
+                            try:
+                                files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
+                                headers = {'Authorization': f'Bearer {access_token}'}
+                                
+                                for file_data in _fetch_all_pages(files_url, access_token):
+                                    if file_data.get('file_format') == 'PDF':
+                                        # Download PDF
+                                        pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
+                                        pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
+                                        pdf_response.raise_for_status()
+                                        
+                                        # Determine save path
+                                        subdir = _get_organize_path(folder_obj.name, document.year, organize_by)
+                                        filename = f"{_sanitize_filename(document.title)}.pdf"
+                                        
+                                        # Save file to Django FileField
+                                        from django.core.files.base import ContentFile
+                                        document.pdf_file.save(
+                                            f"{subdir}{filename}",
+                                            ContentFile(pdf_response.content),
+                                            save=True
+                                        )
+                                        
+                                        summary['downloaded_count'] += 1
+                                        break
                             
-                            # Determine save path
-                            if document.folders.exists():
-                                folder_name = document.folders.first().name
-                            else:
-                                folder_name = None
-                            
-                            subdir = _get_organize_path(folder_name, document.year, organize_by)
-                            filename = f"{_sanitize_filename(document.title)}.pdf"
-                            
-                            # Save file to Django FileField
-                            from django.core.files.base import ContentFile
-                            document.pdf_file.save(
-                                f"{subdir}{filename}",
-                                ContentFile(pdf_response.content),
-                                save=True
-                            )
-                            
-                            summary['downloaded_count'] += 1
-                            break
-                
+                            except Exception as e:
+                                summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
                 except Exception as e:
-                    summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
+                    summary['errors'].append(f"Failed to sync documents from folder {folder_mendeley_id}: {str(e)}")
     
     except Exception as e:
         summary['errors'].append(f"Failed to sync documents: {str(e)}")
