@@ -245,22 +245,10 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                         group.save()
                         summary['group_count'] += 1
                         
-                        # Fetch and upsert folders within this group
-                        try:
-                            group_folders_url = f'{MENDELEY_API_BASE_URL}/groups/{group_data["id"]}/folders?limit=100'
-                            
-                            for folder_data in _fetch_all_pages(group_folders_url, access_token):
-                                folder, _ = Folder.objects.update_or_create(
-                                    mendeley_id=folder_data['id'],
-                                    defaults={
-                                        'name': folder_data.get('name', ''),
-                                        'group': group,
-                                        'parent_id': None,
-                                    }
-                                )
-                                summary['personal_folder_count'] += 1
-                        except Exception as e:
-                            summary['errors'].append(f"Failed to sync folders for group '{group.name}': {str(e)}")
+                        # Note: Groups don't have a folder structure like personal folders
+                        # Instead, we'll create a virtual folder representation for the group
+                        # and fetch documents directly from the group
+                        # This is handled in the SYNC DOCUMENTS section below
                         break
             except Group.DoesNotExist:
                 summary['errors'].append(f"Group with id {group_id} not found.")
@@ -278,26 +266,12 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                     }
                 )
                 
-                # Only sync this group's folders if sync_enabled is True, unless we're syncing everything
+                # Only sync this group's documents if sync_enabled is True, unless we're syncing everything
                 if group.sync_enabled or (folder_id is None and group_id is None):
                     summary['group_count'] += 1
                     
-                    # Fetch and upsert folders within this group
-                    try:
-                        group_folders_url = f'{MENDELEY_API_BASE_URL}/groups/{group_data["id"]}/folders?limit=100'
-                        
-                        for folder_data in _fetch_all_pages(group_folders_url, access_token):
-                            folder, _ = Folder.objects.update_or_create(
-                                mendeley_id=folder_data['id'],
-                                defaults={
-                                    'name': folder_data.get('name', ''),
-                                    'group': group,
-                                    'parent_id': None,
-                                }
-                            )
-                            summary['personal_folder_count'] += 1
-                    except Exception as e:
-                        summary['errors'].append(f"Failed to sync folders for group '{group_data.get('name', '')}': {str(e)}")
+                    # Note: Groups don't have a folder structure like personal folders
+                    # We'll handle documents syncing in the SYNC DOCUMENTS section below
     
     except Exception as e:
         summary['errors'].append(f"Failed to sync groups: {str(e)}")
@@ -334,9 +308,9 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
     
     # ============ SYNC DOCUMENTS ============
     try:
-        # Build the list of folder IDs to sync
+        # Determine what to sync: folders or groups
         folders_to_sync = set()
-        group_object = None
+        groups_to_sync = set()
         
         if folder_id:
             # Sync documents only for a specific personal folder
@@ -347,27 +321,25 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                 summary['errors'].append(f"Personal folder with id {folder_id} not found.")
                 folders_to_sync = set()
         elif group_id:
-            # Sync documents only for folders in a specific group
+            # Sync documents only for a specific group
             try:
                 group_object = Group.objects.get(id=group_id)
-                folders_to_sync.update(
-                    group_object.folders.values_list('mendeley_id', flat=True)
-                )
+                groups_to_sync.add(group_object.mendeley_id)
             except Group.DoesNotExist:
                 summary['errors'].append(f"Group with id {group_id} not found.")
-                folders_to_sync = set()
+                groups_to_sync = set()
         else:
             # Sync documents for all enabled folders and groups
             # Include personal folders with sync_enabled = True
             folders_to_sync.update(
                 Folder.objects.filter(sync_enabled=True, group__isnull=True).values_list('mendeley_id', flat=True)
             )
-            # Include folders from enabled groups
-            folders_to_sync.update(
-                Folder.objects.filter(group__sync_enabled=True).values_list('mendeley_id', flat=True)
+            # Include groups with sync_enabled = True
+            groups_to_sync.update(
+                Group.objects.filter(sync_enabled=True).values_list('mendeley_id', flat=True)
             )
         
-        # Fetch documents only from the folders we need to sync
+        # Fetch documents from personal folders
         if folders_to_sync:
             # Fetch documents folder by folder to avoid massive pagination
             for folder_mendeley_id in folders_to_sync:
@@ -424,6 +396,68 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
                                 summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
                 except Exception as e:
                     summary['errors'].append(f"Failed to sync documents from folder {folder_mendeley_id}: {str(e)}")
+        
+        # Fetch documents from groups
+        if groups_to_sync:
+            # Fetch documents group by group
+            for group_mendeley_id in groups_to_sync:
+                try:
+                    # Use group-specific endpoint to fetch documents from this group
+                    # Groups don't have folders - documents are stored directly in the group
+                    documents_url = f'{MENDELEY_API_BASE_URL}/groups/{group_mendeley_id}/documents?limit=100'
+                    
+                    for doc_data in _fetch_all_pages(documents_url, access_token):
+                        document, created = Document.objects.update_or_create(
+                            mendeley_id=doc_data['id'],
+                            defaults={
+                                'title': doc_data.get('title', ''),
+                                'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
+                                                     for a in doc_data.get('authors', [])]),
+                                'year': doc_data.get('year'),
+                                'abstract': doc_data.get('abstract', ''),
+                            }
+                        )
+                        summary['synced_count'] += 1
+                        
+                        # Download PDF if requested
+                        if download_pdfs:
+                            try:
+                                files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
+                                headers = {'Authorization': f'Bearer {access_token}'}
+                                
+                                for file_data in _fetch_all_pages(files_url, access_token):
+                                    if file_data.get('file_format') == 'PDF':
+                                        # Download PDF
+                                        pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
+                                        pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
+                                        pdf_response.raise_for_status()
+                                        
+                                        # Get group info for organization
+                                        try:
+                                            group = Group.objects.get(mendeley_id=group_mendeley_id)
+                                            group_name = group.name
+                                        except Group.DoesNotExist:
+                                            group_name = None
+                                        
+                                        # Determine save path
+                                        subdir = _get_organize_path(group_name, document.year, organize_by)
+                                        filename = f"{_sanitize_filename(document.title)}.pdf"
+                                        
+                                        # Save file to Django FileField
+                                        from django.core.files.base import ContentFile
+                                        document.pdf_file.save(
+                                            f"{subdir}{filename}",
+                                            ContentFile(pdf_response.content),
+                                            save=True
+                                        )
+                                        
+                                        summary['downloaded_count'] += 1
+                                        break
+                            
+                            except Exception as e:
+                                summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
+                except Exception as e:
+                    summary['errors'].append(f"Failed to sync documents from group {group_mendeley_id}: {str(e)}")
     
     except Exception as e:
         summary['errors'].append(f"Failed to sync documents: {str(e)}")
