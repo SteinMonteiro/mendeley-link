@@ -402,60 +402,73 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
             # Fetch documents group by group
             for group_mendeley_id in groups_to_sync:
                 try:
-                    # Use group-specific endpoint to fetch documents from this group
-                    # Groups don't have folders - documents are stored directly in the group
+                    # Note: Mendeley API may not support direct /groups/{id}/documents endpoint
+                    # Try the standard endpoint first
                     documents_url = f'{MENDELEY_API_BASE_URL}/groups/{group_mendeley_id}/documents?limit=100'
                     
-                    for doc_data in _fetch_all_pages(documents_url, access_token):
-                        document, created = Document.objects.update_or_create(
-                            mendeley_id=doc_data['id'],
-                            defaults={
-                                'title': doc_data.get('title', ''),
-                                'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
-                                                     for a in doc_data.get('authors', [])]),
-                                'year': doc_data.get('year'),
-                                'abstract': doc_data.get('abstract', ''),
-                            }
-                        )
-                        summary['synced_count'] += 1
-                        
-                        # Download PDF if requested
-                        if download_pdfs:
-                            try:
-                                files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
-                                headers = {'Authorization': f'Bearer {access_token}'}
-                                
-                                for file_data in _fetch_all_pages(files_url, access_token):
-                                    if file_data.get('file_format') == 'PDF':
-                                        # Download PDF
-                                        pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
-                                        pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
-                                        pdf_response.raise_for_status()
-                                        
-                                        # Get group info for organization
-                                        try:
-                                            group = Group.objects.get(mendeley_id=group_mendeley_id)
-                                            group_name = group.name
-                                        except Group.DoesNotExist:
-                                            group_name = None
-                                        
-                                        # Determine save path
-                                        subdir = _get_organize_path(group_name, document.year, organize_by)
-                                        filename = f"{_sanitize_filename(document.title)}.pdf"
-                                        
-                                        # Save file to Django FileField
-                                        from django.core.files.base import ContentFile
-                                        document.pdf_file.save(
-                                            f"{subdir}{filename}",
-                                            ContentFile(pdf_response.content),
-                                            save=True
-                                        )
-                                        
-                                        summary['downloaded_count'] += 1
-                                        break
+                    documents_fetched = False
+                    try:
+                        for doc_data in _fetch_all_pages(documents_url, access_token):
+                            documents_fetched = True
+                            document, created = Document.objects.update_or_create(
+                                mendeley_id=doc_data['id'],
+                                defaults={
+                                    'title': doc_data.get('title', ''),
+                                    'authors': ', '.join([f"{a.get('firstName', '')} {a.get('lastName', '')}".strip() 
+                                                         for a in doc_data.get('authors', [])]),
+                                    'year': doc_data.get('year'),
+                                    'abstract': doc_data.get('abstract', ''),
+                                }
+                            )
+                            summary['synced_count'] += 1
                             
-                            except Exception as e:
-                                summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
+                            # Download PDF if requested
+                            if download_pdfs:
+                                try:
+                                    files_url = f'{MENDELEY_API_BASE_URL}/files?document_id={doc_data["id"]}&limit=100'
+                                    headers = {'Authorization': f'Bearer {access_token}'}
+                                    
+                                    for file_data in _fetch_all_pages(files_url, access_token):
+                                        if file_data.get('file_format') == 'PDF':
+                                            # Download PDF
+                                            pdf_url = f'{MENDELEY_API_BASE_URL}/files/{file_data["id"]}/content'
+                                            pdf_response = requests.get(pdf_url, headers=headers, timeout=60)
+                                            pdf_response.raise_for_status()
+                                            
+                                            # Get group info for organization
+                                            try:
+                                                group = Group.objects.get(mendeley_id=group_mendeley_id)
+                                                group_name = group.name
+                                            except Group.DoesNotExist:
+                                                group_name = None
+                                            
+                                            # Determine save path
+                                            subdir = _get_organize_path(group_name, document.year, organize_by)
+                                            filename = f"{_sanitize_filename(document.title)}.pdf"
+                                            
+                                            # Save file to Django FileField
+                                            from django.core.files.base import ContentFile
+                                            document.pdf_file.save(
+                                                f"{subdir}{filename}",
+                                                ContentFile(pdf_response.content),
+                                                save=True
+                                            )
+                                            
+                                            summary['downloaded_count'] += 1
+                                            break
+                                
+                                except Exception as e:
+                                    summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
+                    except requests.exceptions.HTTPError as http_err:
+                        if http_err.response.status_code == 404:
+                            # Group documents endpoint not available - this is expected for some Mendeley API versions
+                            summary['errors'].append(
+                                f"Group documents endpoint not available. The Mendeley API may not support "
+                                f"direct group document access. Try syncing personal folders instead."
+                            )
+                        else:
+                            summary['errors'].append(f"HTTP error syncing group {group_mendeley_id}: {str(http_err)}")
+                    
                 except Exception as e:
                     summary['errors'].append(f"Failed to sync documents from group {group_mendeley_id}: {str(e)}")
     
