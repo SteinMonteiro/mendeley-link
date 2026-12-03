@@ -123,6 +123,8 @@ def get_valid_access_token():
 
 
 DOCUMENT_ACCEPT = 'application/vnd.mendeley-document.1+json'
+# Marks the placeholder Folder that stands for a whole group's document list.
+GROUP_FOLDER_PREFIX = 'group-'
 
 
 def _fetch_all_pages(url, access_token, accept=None):
@@ -250,7 +252,7 @@ def sync_structure():
     Returns:
         dict: group_count, personal_folder_count, errors.
     """
-    summary = {'group_count': 0, 'personal_folder_count': 0, 'errors': []}
+    summary = {'group_count': 0, 'personal_folder_count': 0, 'group_folder_count': 0, 'errors': []}
     
     try:
         access_token = get_valid_access_token()
@@ -273,26 +275,43 @@ def sync_structure():
         summary['errors'].append(f"Failed to sync groups: {str(e)}")
     
     try:
-        folders_data = list(_fetch_all_pages(f'{MENDELEY_API_BASE_URL}/folders?limit=100', access_token))
-        folders_map = {}
-        for folder_data in folders_data:
-            folder, _ = Folder.objects.update_or_create(
-                mendeley_id=folder_data['id'],
-                defaults={'name': folder_data.get('name', ''), 'group': None},
-            )
-            folders_map[folder_data['id']] = folder
-            summary['personal_folder_count'] += 1
-        
-        for folder_data in folders_data:
-            parent = folders_map.get(folder_data.get('parent_id'))
-            folder = folders_map[folder_data['id']]
-            if folder.parent_id != (parent.id if parent else None):
-                folder.parent = parent
-                folder.save()
+        summary['personal_folder_count'] += _sync_folder_tree(
+            f'{MENDELEY_API_BASE_URL}/folders?limit=100', access_token, None
+        )
     except Exception as e:
         summary['errors'].append(f"Failed to sync personal folders: {str(e)}")
     
+    # Collections (and sub-collections) that live inside each group
+    for group in Group.objects.all():
+        try:
+            summary['group_folder_count'] += _sync_folder_tree(
+                f'{MENDELEY_API_BASE_URL}/folders?group_id={group.mendeley_id}&limit=100', access_token, group
+            )
+        except Exception as e:
+            summary['errors'].append(f"Failed to sync folders for group '{group.name}': {str(e)}")
+    
     return summary
+
+
+def _sync_folder_tree(url, access_token, group):
+    """Fetch folders from `url` and store them (with parent links) under `group` (None for personal)."""
+    folders_data = list(_fetch_all_pages(url, access_token))
+    folders_map = {}
+    for folder_data in folders_data:
+        folder, _ = Folder.objects.update_or_create(
+            mendeley_id=folder_data['id'],
+            defaults={'name': folder_data.get('name', ''), 'group': group},
+        )
+        folders_map[folder_data['id']] = folder
+    
+    for folder_data in folders_data:
+        parent = folders_map.get(folder_data.get('parent_id'))
+        folder = folders_map[folder_data['id']]
+        if folder.parent_id != (parent.id if parent else None):
+            folder.parent = parent
+            folder.save()
+    
+    return len(folders_data)
 
 
 def sync_folder_documents(folder):
@@ -311,8 +330,10 @@ def sync_folder_documents(folder):
     """
     access_token = get_valid_access_token()
     
-    if folder.group_id:
+    if folder.group_id and folder.mendeley_id.startswith(GROUP_FOLDER_PREFIX):
         scope = f'group_id={folder.group.mendeley_id}'
+    elif folder.group_id:
+        scope = f'group_id={folder.group.mendeley_id}&folder_id={folder.mendeley_id}'
     else:
         scope = f'folder_id={folder.mendeley_id}'
     url = f'{MENDELEY_API_BASE_URL}/documents?{scope}&view=all&limit=100'
@@ -328,7 +349,7 @@ def sync_folder_documents(folder):
 def get_group_folder(group):
     """Get or create the virtual folder that holds a group's documents."""
     folder, _ = Folder.objects.update_or_create(
-        mendeley_id=f'group-{group.mendeley_id}',
+        mendeley_id=f'{GROUP_FOLDER_PREFIX}{group.mendeley_id}',
         defaults={'name': group.name, 'group': group, 'parent': None},
     )
     return folder
@@ -348,6 +369,9 @@ def sync_document_pdf(document, organize_by='folder'):
         summary['errors'].append(f"Failed to get access token: {str(e)}")
         return summary
     
-    folder = document.folders.first()
+    folder = (
+        document.folders.exclude(mendeley_id__startswith=GROUP_FOLDER_PREFIX).first()
+        or document.folders.first()
+    )
     _download_pdf(document, access_token, folder.name if folder else None, organize_by, summary)
     return summary

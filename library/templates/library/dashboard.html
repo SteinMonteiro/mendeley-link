@@ -469,7 +469,7 @@
                         {% if personal_folders %}
                             {% for folder in personal_folders %}
                                 <li>
-                                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 0.5rem;">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 0.5rem; padding-left: {% widthratio folder.depth 1 16 %}px;">
                                         <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}" 
                                            class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}" style="flex: 1; margin: 0; padding: 0.875rem;">
                                             <span>
@@ -507,6 +507,19 @@
                                         </a>
                                     </div>
                                 </li>
+                                {% for folder in group.tree %}
+                                    <li>
+                                        <div style="display: flex; align-items: center; width: 100%; gap: 0.5rem; padding-left: {% widthratio folder.depth 1 16 %}px; background-color: #fafbfc;">
+                                            <a href="?folder={{ folder.id }}{% if search_query %}&search={{ search_query }}{% endif %}"
+                                               class="sidebar-item {% if selected_folder|add:0 == folder.id %}active{% endif %}" style="flex: 1; margin: 0; padding: 0.75rem 0.875rem 0.75rem 1.75rem;">
+                                                <span>
+                                                    <i class="bi bi-folder me-2"></i>{{ folder.name }}
+                                                </span>
+                                                <span class="sidebar-badge">{{ folder.doc_count }}</span>
+                                            </a>
+                                        </div>
+                                    </li>
+                                {% endfor %}
                             {% endfor %}
                         </ul>
                     </div>

@@ -18,8 +18,32 @@ from library.services import (
     sync_folder_documents,
     sync_document_pdf,
     get_group_folder,
+    GROUP_FOLDER_PREFIX,
     _sanitize_filename,
 )
+
+
+def _real_folders():
+    """Folders that exist in Mendeley (excludes the placeholder that represents a whole group)."""
+    return Folder.objects.exclude(mendeley_id__startswith=GROUP_FOLDER_PREFIX)
+
+
+def _flatten_tree(folders):
+    """Order folders depth-first (parents before children) and set `.depth` on each."""
+    children = {}
+    for folder in folders:
+        children.setdefault(folder.parent_id, []).append(folder)
+    
+    ordered = []
+    
+    def walk(parent_id, depth):
+        for folder in children.get(parent_id, []):
+            folder.depth = depth
+            ordered.append(folder)
+            walk(folder.id, depth + 1)
+    
+    walk(None, 0)
+    return ordered
 
 
 def _resolve_scope(folder_id, group_id):
@@ -29,7 +53,7 @@ def _resolve_scope(folder_id, group_id):
         if group:
             return Document.objects.filter(folders__group=group).distinct(), group.name
     elif folder_id:
-        folder = Folder.objects.filter(id=folder_id, group__isnull=True).first()
+        folder = _real_folders().filter(id=folder_id).first()
         if folder:
             return Document.objects.filter(folders=folder).distinct(), folder.name
     return None, None
@@ -41,7 +65,7 @@ def _load_documents(request, folder_id, group_id, force):
         group = Group.objects.filter(id=group_id).first()
         folder = get_group_folder(group) if group else None
     else:
-        folder = Folder.objects.filter(id=folder_id, group__isnull=True).first()
+        folder = _real_folders().filter(id=folder_id).first()
     
     if folder is None or not (force or not folder.documents.exists()):
         return
@@ -111,14 +135,21 @@ def dashboard(request):
         .distinct()
     )
     
-    # Get personal folders and groups with document counts
-    personal_folders = Folder.objects.filter(group__isnull=True).annotate(
-        doc_count=Count('documents', distinct=True)
-    ).order_by('name')
+    # Collections (with sub-collections) and groups, with document counts
+    folder_counts = _real_folders().annotate(doc_count=Count('documents', distinct=True)).order_by('name')
+    personal_folders = _flatten_tree([f for f in folder_counts if f.group_id is None])
     
-    groups = Group.objects.annotate(
+    group_folders = {}
+    for f in folder_counts:
+        if f.group_id is not None:
+            group_folders.setdefault(f.group_id, []).append(f)
+    
+    groups = list(Group.objects.annotate(
         doc_count=Count('folders__documents', distinct=True)
-    ).order_by('name')
+    ).order_by('name'))
+    for group in groups:
+        group.tree = _flatten_tree(group_folders.get(group.id, []))
+    
     
     # Paginate results
     paginator = Paginator(documents, 20)
@@ -253,7 +284,8 @@ def trigger_sync(request):
     else:
         messages.success(
             request,
-            f"Refreshed {summary['personal_folder_count']} collections and {summary['group_count']} groups."
+            f"Refreshed {summary['personal_folder_count']} collections, {summary['group_count']} groups "
+            f"and {summary['group_folder_count']} group collections."
         )
     return redirect('dashboard')
 
