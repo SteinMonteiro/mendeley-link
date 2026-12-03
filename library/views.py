@@ -1,3 +1,8 @@
+import os
+import tempfile
+import zipfile
+
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -13,7 +18,21 @@ from library.services import (
     sync_folder_documents,
     sync_document_pdf,
     get_group_folder,
+    _sanitize_filename,
 )
+
+
+def _resolve_scope(folder_id, group_id):
+    """Return (documents, name) for the selected collection or group, or (None, None)."""
+    if group_id:
+        group = Group.objects.filter(id=group_id).first()
+        if group:
+            return Document.objects.filter(folders__group=group).distinct(), group.name
+    elif folder_id:
+        folder = Folder.objects.filter(id=folder_id, group__isnull=True).first()
+        if folder:
+            return Document.objects.filter(folders=folder).distinct(), folder.name
+    return None, None
 
 
 def _load_documents(request, folder_id, group_id, force):
@@ -57,6 +76,8 @@ def dashboard(request):
     
     if has_token and (folder_id or group_id):
         _load_documents(request, folder_id, group_id, force=request.GET.get('refresh') == '1')
+    
+    _, scope_name = _resolve_scope(folder_id, group_id)
     
     # Build queryset
     documents = Document.objects.all().select_related().prefetch_related('folders').order_by('-synced_at')
@@ -114,9 +135,62 @@ def dashboard(request):
         'selected_folder': folder_id,
         'selected_group': group_id,
         'selected_year': year,
+        'selected_name': scope_name,
     }
     
     return render(request, 'library/dashboard.html', context)
+
+
+@require_http_methods(['GET'])
+def download_zip(request):
+    """
+    Zip the already-downloaded PDFs of a collection or group and send them to the browser.
+    
+    GET parameters:
+        - folder or group: the id of the collection or group
+    """
+    folder_id = request.GET.get('folder', '')
+    group_id = request.GET.get('group', '')
+    documents, name = _resolve_scope(
+        folder_id if folder_id.isdigit() else None,
+        group_id if group_id.isdigit() else None,
+    )
+    if documents is None:
+        return HttpResponse("Collection or group not found.", status=404, content_type='text/plain')
+    
+    zip_name = _sanitize_filename(name)
+    archive = tempfile.TemporaryFile()
+    used_names = set()
+    added = 0
+    
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) as zf:
+        for doc in documents.exclude(pdf_file='').exclude(pdf_file__isnull=True):
+            try:
+                path = doc.pdf_file.path
+            except (ValueError, NotImplementedError):
+                continue
+            if not os.path.isfile(path):
+                continue
+            
+            base = _sanitize_filename(doc.title)
+            entry, n = f"{base}.pdf", 1
+            while entry in used_names:
+                n += 1
+                entry = f"{base}_{n}.pdf"
+            used_names.add(entry)
+            
+            zf.write(path, arcname=f"{zip_name}/{entry}")
+            added += 1
+    
+    if not added:
+        archive.close()
+        return HttpResponse(
+            "No PDFs have been downloaded for this list yet. Use \"Sync PDF\" on the documents first.",
+            status=404, content_type='text/plain',
+        )
+    
+    archive.seek(0)
+    return FileResponse(archive, as_attachment=True, filename=f"{zip_name}.zip", content_type='application/zip')
 
 
 @require_http_methods(['GET'])

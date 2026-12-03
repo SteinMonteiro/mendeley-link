@@ -8,4 +8,5 @@ urlpatterns = [
     path('oauth/callback/', views.mendeley_callback, name='mendeley_callback'),
     path('sync/', views.trigger_sync, name='trigger_sync'),
     path('sync/document/<int:document_id>/', views.sync_document, name='sync_document'),
+    path('download/', views.download_zip, name='download_zip'),
 ]

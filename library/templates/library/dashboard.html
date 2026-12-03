@@ -534,6 +534,12 @@
                             <a href="?{% if selected_folder %}folder={{ selected_folder }}{% else %}group={{ selected_group }}{% endif %}&refresh=1" class="btn btn-outline-primary" title="Re-fetch the titles in this list from Mendeley">
                                 <i class="bi bi-arrow-clockwise"></i> Refresh list
                             </a>
+                            <button type="button" id="download-zip" class="btn btn-outline-success"
+                                    data-url="{% url 'download_zip' %}?{% if selected_folder %}folder={{ selected_folder }}{% else %}group={{ selected_group }}{% endif %}"
+                                    data-filename="{{ selected_name }}.zip"
+                                    title="Zip all downloaded PDFs in this list and save them to your computer">
+                                <i class="bi bi-file-earmark-zip"></i> Download all (ZIP)
+                            </button>
                         {% endif %}
                     </form>
                 </div>
@@ -696,5 +702,45 @@
             form.elements['organize_by'].value = document.getElementById('organize_by').value;
         });
     });
+
+    var zipButton = document.getElementById('download-zip');
+    if (zipButton) {
+        zipButton.addEventListener('click', async function () {
+            var url = zipButton.dataset.url;
+            var filename = zipButton.dataset.filename;
+
+            // Browsers without the File System Access API fall back to a normal download.
+            if (!window.showSaveFilePicker) {
+                window.location.href = url;
+                return;
+            }
+
+            var handle;
+            try {
+                // Must be called straight from the click so the browser allows the dialog.
+                handle = await window.showSaveFilePicker({
+                    suggestedName: filename,
+                    types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }],
+                });
+            } catch (err) {
+                return;  // user cancelled the dialog
+            }
+
+            zipButton.disabled = true;
+            try {
+                var response = await fetch(url);
+                if (!response.ok) {
+                    alert(await response.text());
+                    return;
+                }
+                var writable = await handle.createWritable();
+                await response.body.pipeTo(writable);
+            } catch (err) {
+                alert('Download failed: ' + err.message);
+            } finally {
+                zipButton.disabled = false;
+            }
+        });
+    }
 </script>
 {% endblock %}
