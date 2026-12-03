@@ -431,18 +431,20 @@
         <!-- Action Card -->
         <div class="action-card">
             <div class="action-toolbar">
-                <form method="post" action="{% url 'trigger_sync' %}" class="sync-form flex-grow-1">
-                    {% csrf_token %}
-                    <label for="organize_by" class="form-label mb-0" style="font-weight: 600;">Sort by:</label>
-                    <select class="form-select" id="organize_by" name="organize_by" style="max-width: 200px;">
+                <div class="sync-form flex-grow-1">
+                    <label for="organize_by" class="form-label mb-0" style="font-weight: 600;">Organize PDFs by:</label>
+                    <select class="form-select" id="organize_by" style="max-width: 200px;">
                         <option value="folder">📁 Mendeley Folder</option>
                         <option value="year">📅 Publication Year</option>
                     </select>
-                    <button type="submit" class="btn btn-primary btn-sync">
-                        <i class="bi bi-arrow-clockwise"></i>
-                        Sync & Organize PDFs
-                    </button>
-                </form>
+                    <form method="post" action="{% url 'trigger_sync' %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-primary btn-sync">
+                            <i class="bi bi-arrow-clockwise"></i>
+                            Refresh Collections & Groups
+                        </button>
+                    </form>
+                </div>
             </div>
         </div>
         
@@ -475,14 +477,6 @@
                                             </span>
                                             <span class="sidebar-badge">{{ folder.doc_count }}</span>
                                         </a>
-                                        <form method="post" action="{% url 'trigger_sync' %}" style="display: flex; align-items: center; padding-right: 0.5rem;">
-                                            {% csrf_token %}
-                                            <input type="hidden" name="folder_id" value="{{ folder.id }}">
-                                            <input type="hidden" name="organize_by" value="folder">
-                                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Sync this folder" style="padding: 0.4rem 0.6rem; font-size: 0.8rem;">
-                                                <i class="bi bi-arrow-clockwise"></i>
-                                            </button>
-                                        </form>
                                     </div>
                                 </li>
                             {% endfor %}
@@ -511,14 +505,6 @@
                                             </span>
                                             <span class="sidebar-badge">{{ group.doc_count }}</span>
                                         </a>
-                                        <form method="post" action="{% url 'trigger_sync' %}" style="display: flex; align-items: center; padding-right: 0.5rem;">
-                                            {% csrf_token %}
-                                            <input type="hidden" name="group_id" value="{{ group.id }}">
-                                            <input type="hidden" name="organize_by" value="folder">
-                                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Sync this group" style="padding: 0.4rem 0.6rem; font-size: 0.8rem;">
-                                                <i class="bi bi-arrow-clockwise"></i>
-                                            </button>
-                                        </form>
                                     </div>
                                 </li>
                             {% endfor %}
@@ -537,9 +523,16 @@
                         <button type="submit" class="btn btn-primary" style="padding: 0.75rem 1.5rem;">
                             <i class="bi bi-search"></i> Search
                         </button>
-                        {% if search_query or selected_folder or selected_year %}
+                        {% if selected_folder %}<input type="hidden" name="folder" value="{{ selected_folder }}">{% endif %}
+                        {% if selected_group %}<input type="hidden" name="group" value="{{ selected_group }}">{% endif %}
+                        {% if search_query or selected_folder or selected_group or selected_year %}
                             <a href="?" class="btn btn-outline-secondary">
                                 <i class="bi bi-x-circle"></i> Clear
+                            </a>
+                        {% endif %}
+                        {% if selected_folder or selected_group %}
+                            <a href="?{% if selected_folder %}folder={{ selected_folder }}{% else %}group={{ selected_group }}{% endif %}&refresh=1" class="btn btn-outline-primary" title="Re-fetch the titles in this list from Mendeley">
+                                <i class="bi bi-arrow-clockwise"></i> Refresh list
                             </a>
                         {% endif %}
                     </form>
@@ -552,11 +545,10 @@
                             <table class="table">
                                 <thead>
                                     <tr>
-                                        <th style="width: 25%;">Title</th>
-                                        <th style="width: 20%;">Authors</th>
+                                        <th style="width: 40%;">Title</th>
+                                        <th style="width: 25%;">Authors</th>
                                         <th style="width: 10%;">Year</th>
-                                        <th style="width: 25%;">Folders</th>
-                                        <th style="width: 20%;">PDF</th>
+                                        <th style="width: 25%;">PDF</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -578,17 +570,6 @@
                                                 {% endif %}
                                             </td>
                                             <td>
-                                                <div class="doc-folders">
-                                                    {% if doc.folders.all %}
-                                                        {% for folder in doc.folders.all %}
-                                                            <span class="folder-tag">{{ folder.name }}</span>
-                                                        {% endfor %}
-                                                    {% else %}
-                                                        <span class="folder-tag">Unfiled</span>
-                                                    {% endif %}
-                                                </div>
-                                            </td>
-                                            <td>
                                                 {% if doc.pdf_file %}
                                                     <div class="pdf-badge has-pdf">
                                                         <i class="bi bi-file-pdf"></i>
@@ -602,10 +583,14 @@
                                                         </div>
                                                     </div>
                                                 {% else %}
-                                                    <span class="pdf-badge no-pdf">
-                                                        <i class="bi bi-file-earmark-x"></i>
-                                                        No PDF
-                                                    </span>
+                                                    <form method="post" action="{% url 'sync_document' doc.id %}" class="doc-sync-form">
+                                                        {% csrf_token %}
+                                                        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                        <input type="hidden" name="organize_by" value="folder">
+                                                        <button type="submit" class="btn btn-sm btn-outline-primary" title="Download the PDF for this document">
+                                                            <i class="bi bi-cloud-download"></i> Sync PDF
+                                                        </button>
+                                                    </form>
                                                 {% endif %}
                                             </td>
                                         </tr>
@@ -621,12 +606,12 @@
                                     <ul class="pagination">
                                         {% if page_obj.has_previous %}
                                             <li class="page-item">
-                                                <a class="page-link" href="?page=1{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
+                                                <a class="page-link" href="?page=1{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_group %}&group={{ selected_group }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
                                                     <i class="bi bi-chevron-double-left"></i>
                                                 </a>
                                             </li>
                                             <li class="page-item">
-                                                <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
+                                                <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_group %}&group={{ selected_group }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
                                                     <i class="bi bi-chevron-left"></i>
                                                 </a>
                                             </li>
@@ -646,7 +631,7 @@
                                                 </li>
                                             {% elif page_num >= page_obj.number|add:-2 and page_num <= page_obj.number|add:2 %}
                                                 <li class="page-item">
-                                                    <a class="page-link" href="?page={{ page_num }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
+                                                    <a class="page-link" href="?page={{ page_num }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_group %}&group={{ selected_group }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
                                                         {{ page_num }}
                                                     </a>
                                                 </li>
@@ -655,12 +640,12 @@
                                         
                                         {% if page_obj.has_next %}
                                             <li class="page-item">
-                                                <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
+                                                <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_group %}&group={{ selected_group }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
                                                     <i class="bi bi-chevron-right"></i>
                                                 </a>
                                             </li>
                                             <li class="page-item">
-                                                <a class="page-link" href="?page={{ page_obj.paginator.num_pages }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
+                                                <a class="page-link" href="?page={{ page_obj.paginator.num_pages }}{% if search_query %}&search={{ search_query }}{% endif %}{% if selected_group %}&group={{ selected_group }}{% endif %}{% if selected_folder %}&folder={{ selected_folder }}{% endif %}{% if selected_year %}&year={{ selected_year }}{% endif %}">
                                                     <i class="bi bi-chevron-double-right"></i>
                                                 </a>
                                             </li>
@@ -683,7 +668,7 @@
                         <div class="empty-state">
                             <i class="bi bi-inbox"></i>
                             <h5>No documents found</h5>
-                            <p class="mb-0">Start by clicking "Sync & Organize PDFs" to fetch your library from Mendeley.</p>
+                            <p class="mb-0">Click "Refresh Collections & Groups", then pick a collection or group on the left to list its documents.</p>
                         </div>
                     </div>
                 {% endif %}
@@ -702,4 +687,14 @@
         </div>
     {% endif %}
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    document.querySelectorAll('.doc-sync-form').forEach(function (form) {
+        form.addEventListener('submit', function () {
+            form.elements['organize_by'].value = document.getElementById('organize_by').value;
+        });
+    });
+</script>
 {% endblock %}

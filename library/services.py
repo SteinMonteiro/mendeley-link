@@ -243,33 +243,14 @@ def _download_pdf(document, access_token, container_name, organize_by, summary):
         summary['errors'].append(f"Failed to download PDF for '{document.title}': {str(e)}")
 
 
-def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group_id=None):
+def sync_structure():
     """
-    Synchronize Mendeley library with the database.
+    Fetch the list of groups and personal collections (no documents, no PDFs).
     
-    Can sync the entire library or specific folders/groups to avoid timeouts.
-    
-    Args:
-        download_pdfs (bool): Whether to download PDF files. Defaults to True.
-        organize_by (str): How to organize PDFs: 'folder' or 'year'. Defaults to 'folder'.
-        folder_id (int or None): If set, only sync this personal folder. If None, syncs all enabled personal folders.
-        group_id (int or None): If set, only sync this group and its folders. If None, syncs all enabled groups.
-        
     Returns:
-        dict: Summary with keys:
-            - synced_count: Number of documents synced
-            - downloaded_count: Number of PDFs downloaded
-            - group_count: Number of groups synced
-            - personal_folder_count: Number of personal folders synced
-            - errors: List of error messages
+        dict: group_count, personal_folder_count, errors.
     """
-    summary = {
-        'synced_count': 0,
-        'downloaded_count': 0,
-        'group_count': 0,
-        'personal_folder_count': 0,
-        'errors': [],
-    }
+    summary = {'group_count': 0, 'personal_folder_count': 0, 'errors': []}
     
     try:
         access_token = get_valid_access_token()
@@ -277,161 +258,96 @@ def sync_library(download_pdfs=True, organize_by='folder', folder_id=None, group
         summary['errors'].append(f"Failed to get access token: {str(e)}")
         return summary
     
-    # ============ SYNC GROUPS ============
     try:
-        # If syncing a specific group, only fetch that one; otherwise fetch all enabled groups
-        if group_id:
-            # Sync specific group
-            try:
-                group = Group.objects.get(id=group_id)
-                groups_url = f'{MENDELEY_API_BASE_URL}/groups?limit=100'
-                
-                for group_data in _fetch_all_pages(groups_url, access_token):
-                    if group_data['id'] == group.mendeley_id:
-                        group.name = group_data.get('name', '')
-                        group.owner_name = group_data.get('ownerName', '')
-                        group.description = group_data.get('description', '')
-                        group.save()
-                        summary['group_count'] += 1
-                        
-                        # Note: Groups don't have a folder structure like personal folders
-                        # Instead, we'll create a virtual folder representation for the group
-                        # and fetch documents directly from the group
-                        # This is handled in the SYNC DOCUMENTS section below
-                        break
-            except Group.DoesNotExist:
-                summary['errors'].append(f"Group with id {group_id} not found.")
-        else:
-            # Sync all enabled groups
-            groups_url = f'{MENDELEY_API_BASE_URL}/groups?limit=100'
-            
-            for group_data in _fetch_all_pages(groups_url, access_token):
-                group, _ = Group.objects.update_or_create(
-                    mendeley_id=group_data['id'],
-                    defaults={
-                        'name': group_data.get('name', ''),
-                        'owner_name': group_data.get('ownerName', ''),
-                        'description': group_data.get('description', ''),
-                    }
-                )
-                
-                # Only sync this group's documents if sync_enabled is True, unless we're syncing everything
-                if group.sync_enabled or (folder_id is None and group_id is None):
-                    summary['group_count'] += 1
-                    
-                    # Note: Groups don't have a folder structure like personal folders
-                    # We'll handle documents syncing in the SYNC DOCUMENTS section below
-    
+        for group_data in _fetch_all_pages(f'{MENDELEY_API_BASE_URL}/groups?limit=100', access_token):
+            Group.objects.update_or_create(
+                mendeley_id=group_data['id'],
+                defaults={
+                    'name': group_data.get('name', ''),
+                    'owner_name': (group_data.get('owner') or {}).get('name', ''),
+                    'description': group_data.get('description', ''),
+                }
+            )
+            summary['group_count'] += 1
     except Exception as e:
         summary['errors'].append(f"Failed to sync groups: {str(e)}")
     
-    # ============ SYNC PERSONAL FOLDERS ============
     try:
-        personal_folders_map = {}
-        folders_url = f'{MENDELEY_API_BASE_URL}/folders?limit=100'
-        
-        for folder_data in _fetch_all_pages(folders_url, access_token):
+        folders_data = list(_fetch_all_pages(f'{MENDELEY_API_BASE_URL}/folders?limit=100', access_token))
+        folders_map = {}
+        for folder_data in folders_data:
             folder, _ = Folder.objects.update_or_create(
                 mendeley_id=folder_data['id'],
-                defaults={
-                    'name': folder_data.get('name', ''),
-                    'group': None,
-                    'parent_id': None,
-                }
+                defaults={'name': folder_data.get('name', ''), 'group': None},
             )
-            personal_folders_map[folder_data['id']] = folder
+            folders_map[folder_data['id']] = folder
             summary['personal_folder_count'] += 1
         
-        # Update parent relationships for personal folders
-        folders_url = f'{MENDELEY_API_BASE_URL}/folders?limit=100'
-        for folder_data in _fetch_all_pages(folders_url, access_token):
-            if 'parent_id' in folder_data and folder_data['parent_id']:
-                folder = personal_folders_map[folder_data['id']]
-                parent_folder_id = personal_folders_map.get(folder_data['parent_id'])
-                if parent_folder_id:
-                    folder.parent_id = parent_folder_id.id
-                    folder.save()
-    
+        for folder_data in folders_data:
+            parent = folders_map.get(folder_data.get('parent_id'))
+            folder = folders_map[folder_data['id']]
+            if folder.parent_id != (parent.id if parent else None):
+                folder.parent = parent
+                folder.save()
     except Exception as e:
         summary['errors'].append(f"Failed to sync personal folders: {str(e)}")
     
-    # ============ SYNC DOCUMENTS ============
+    return summary
+
+
+def sync_folder_documents(folder):
+    """
+    Fetch document metadata (titles, authors, ...) for a collection or group folder.
+    PDFs are not downloaded.
+    
+    Args:
+        folder (Folder): A personal folder or a group's virtual folder.
+        
+    Returns:
+        int: Number of documents synced.
+        
+    Raises:
+        requests.RequestException: If the API call fails.
+    """
+    access_token = get_valid_access_token()
+    
+    if folder.group_id:
+        scope = f'group_id={folder.group.mendeley_id}'
+    else:
+        scope = f'folder_id={folder.mendeley_id}'
+    url = f'{MENDELEY_API_BASE_URL}/documents?{scope}&view=all&limit=100'
+    
+    count = 0
+    for doc_data in _fetch_all_pages(url, access_token, DOCUMENT_ACCEPT):
+        document = _save_document(doc_data)
+        document.folders.add(folder)
+        count += 1
+    return count
+
+
+def get_group_folder(group):
+    """Get or create the virtual folder that holds a group's documents."""
+    folder, _ = Folder.objects.update_or_create(
+        mendeley_id=f'group-{group.mendeley_id}',
+        defaults={'name': group.name, 'group': group, 'parent': None},
+    )
+    return folder
+
+
+def sync_document_pdf(document, organize_by='folder'):
+    """
+    Download the PDF for a single document.
+    
+    Returns:
+        dict: downloaded_count and errors.
+    """
+    summary = {'downloaded_count': 0, 'errors': []}
     try:
-        # Determine what to sync: folders or groups
-        folders_to_sync = set()
-        groups_to_sync = set()
-        
-        if folder_id:
-            # Sync documents only for a specific personal folder
-            try:
-                folder = Folder.objects.get(id=folder_id, group__isnull=True)
-                folders_to_sync.add(folder.mendeley_id)
-            except Folder.DoesNotExist:
-                summary['errors'].append(f"Personal folder with id {folder_id} not found.")
-                folders_to_sync = set()
-        elif group_id:
-            # Sync documents only for a specific group
-            try:
-                group_object = Group.objects.get(id=group_id)
-                groups_to_sync.add(group_object.mendeley_id)
-            except Group.DoesNotExist:
-                summary['errors'].append(f"Group with id {group_id} not found.")
-                groups_to_sync = set()
-        else:
-            # Sync documents for all enabled folders and groups
-            # Include personal folders with sync_enabled = True
-            folders_to_sync.update(
-                Folder.objects.filter(sync_enabled=True, group__isnull=True).values_list('mendeley_id', flat=True)
-            )
-            # Include groups with sync_enabled = True
-            groups_to_sync.update(
-                Group.objects.filter(sync_enabled=True).values_list('mendeley_id', flat=True)
-            )
-        
-        # Fetch documents from personal folders
-        if folders_to_sync:
-            # Fetch documents folder by folder to avoid massive pagination
-            for folder_mendeley_id in folders_to_sync:
-                try:
-                    # /folders/{id}/documents returns only IDs, so use /documents with view=all
-                    documents_url = f'{MENDELEY_API_BASE_URL}/documents?folder_id={folder_mendeley_id}&view=all&limit=100'
-                    folder_obj = Folder.objects.get(mendeley_id=folder_mendeley_id)
-                    
-                    for doc_data in _fetch_all_pages(documents_url, access_token, DOCUMENT_ACCEPT):
-                        document = _save_document(doc_data)
-                        document.folders.add(folder_obj)
-                        summary['synced_count'] += 1
-                        
-                        if download_pdfs:
-                            _download_pdf(document, access_token, folder_obj.name, organize_by, summary)
-                except Exception as e:
-                    summary['errors'].append(f"Failed to sync documents from folder {folder_mendeley_id}: {str(e)}")
-        
-        # Fetch documents from groups
-        if groups_to_sync:
-            # Fetch documents group by group
-            for group_mendeley_id in groups_to_sync:
-                try:
-                    group_obj = Group.objects.filter(mendeley_id=group_mendeley_id).first()
-                    group_name = group_obj.name if group_obj else None
-                    # Virtual folder so group documents show up in the group's count and filter
-                    group_folder, _ = Folder.objects.update_or_create(
-                        mendeley_id=f'group-{group_mendeley_id}',
-                        defaults={'name': group_name or 'Group', 'group': group_obj, 'parent': None},
-                    )
-                    documents_url = f'{MENDELEY_API_BASE_URL}/documents?group_id={group_mendeley_id}&view=all&limit=100'
-                    
-                    for doc_data in _fetch_all_pages(documents_url, access_token, DOCUMENT_ACCEPT):
-                        document = _save_document(doc_data)
-                        document.folders.add(group_folder)
-                        summary['synced_count'] += 1
-                        
-                        if download_pdfs:
-                            _download_pdf(document, access_token, group_name, organize_by, summary)
-                except Exception as e:
-                    summary['errors'].append(f"Failed to sync documents from group {group_mendeley_id}: {str(e)}")
-    
+        access_token = get_valid_access_token()
     except Exception as e:
-        summary['errors'].append(f"Failed to sync documents: {str(e)}")
+        summary['errors'].append(f"Failed to get access token: {str(e)}")
+        return summary
     
+    folder = document.folders.first()
+    _download_pdf(document, access_token, folder.name if folder else None, organize_by, summary)
     return summary

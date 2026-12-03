@@ -1,5 +1,6 @@
-from django.shortcuts import render, redirect
+from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.core.paginator import Paginator
 from django.db.models import Q, Count
 from django.views.decorators.http import require_http_methods
@@ -8,8 +9,28 @@ from library.models import MendeleyToken, Group, Folder, Document
 from library.services import (
     get_authorization_url,
     exchange_code_for_token,
-    sync_library,
+    sync_structure,
+    sync_folder_documents,
+    sync_document_pdf,
+    get_group_folder,
 )
+
+
+def _load_documents(request, folder_id, group_id, force):
+    """Fetch document metadata for the selected collection/group if not stored yet (or if forced)."""
+    if group_id:
+        group = Group.objects.filter(id=group_id).first()
+        folder = get_group_folder(group) if group else None
+    else:
+        folder = Folder.objects.filter(id=folder_id, group__isnull=True).first()
+    
+    if folder is None or not (force or not folder.documents.exists()):
+        return
+    
+    try:
+        sync_folder_documents(folder)
+    except Exception as e:
+        messages.error(request, f"Could not load documents for '{folder.name}': {e}")
 
 
 @require_http_methods(['GET'])
@@ -28,6 +49,14 @@ def dashboard(request):
     folder_id = request.GET.get('folder')
     group_id = request.GET.get('group')
     year = request.GET.get('year')
+    
+    if folder_id and not folder_id.isdigit():
+        folder_id = None
+    if group_id and not group_id.isdigit():
+        group_id = None
+    
+    if has_token and (folder_id or group_id):
+        _load_documents(request, folder_id, group_id, force=request.GET.get('refresh') == '1')
     
     # Build queryset
     documents = Document.objects.all().select_related().prefetch_related('folders').order_by('-synced_at')
@@ -141,78 +170,44 @@ def mendeley_callback(request):
 @require_http_methods(['POST'])
 def trigger_sync(request):
     """
-    Trigger library sync and PDF organization.
+    Refresh the list of collections and groups (no documents or PDFs).
+    """
+    summary = sync_structure()
     
-    Can sync the entire library or specific folders/groups based on parameters.
-    Handles timeouts gracefully and provides user feedback.
+    if summary['errors']:
+        messages.warning(request, "Refresh completed with issues: " + '; '.join(summary['errors'][:3]))
+    else:
+        messages.success(
+            request,
+            f"Refreshed {summary['personal_folder_count']} collections and {summary['group_count']} groups."
+        )
+    return redirect('dashboard')
+
+
+@require_http_methods(['POST'])
+def sync_document(request, document_id):
+    """
+    Download the PDF for a single document.
     
     POST parameters:
         - organize_by: 'folder' or 'year' for PDF organization
-        - folder_id: (optional) specific personal folder to sync
-        - group_id: (optional) specific group to sync
+        - next: URL to return to
     """
-    import requests
-    
+    document = get_object_or_404(Document, id=document_id)
     organize_by = request.POST.get('organize_by', 'folder')
-    folder_id = request.POST.get('folder_id')
-    group_id = request.POST.get('group_id')
-    
     if organize_by not in ['folder', 'year']:
-        messages.error(request, "Invalid organize_by value.")
-        return redirect('dashboard')
+        organize_by = 'folder'
     
-    # Convert to int if provided
-    folder_id = int(folder_id) if folder_id else None
-    group_id = int(group_id) if group_id else None
+    summary = sync_document_pdf(document, organize_by=organize_by)
     
-    try:
-        summary = sync_library(download_pdfs=True, organize_by=organize_by, folder_id=folder_id, group_id=group_id)
-        
-        sync_target = "entire library"
-        if folder_id:
-            try:
-                folder = Folder.objects.get(id=folder_id)
-                sync_target = f"folder '{folder.name}'"
-            except Folder.DoesNotExist:
-                pass
-        elif group_id:
-            try:
-                group = Group.objects.get(id=group_id)
-                sync_target = f"group '{group.name}'"
-            except Group.DoesNotExist:
-                pass
-        
-        if summary['errors']:
-            error_msg = '; '.join(summary['errors'][:3])
-            messages.warning(
-                request,
-                f"Sync completed with issues for {sync_target}. Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs. Errors: {error_msg}"
-            )
-        else:
-            messages.success(
-                request,
-                f"✓ Sync complete for {sync_target}! Synced {summary['synced_count']} documents, "
-                f"downloaded {summary['downloaded_count']} PDFs."
-            )
-    except (requests.Timeout, requests.ConnectTimeout):
-        messages.warning(
-            request,
-            "⏱️ Sync operation took too long. Try syncing a specific folder or group instead of the entire library. "
-            "Alternatively, disable PDF downloads to speed up the process."
-        )
-    except Exception as e:
-        error_str = str(e)
-        if 'timeout' in error_str.lower():
-            messages.error(
-                request,
-                "⏱️ Sync timed out. This usually means:\n"
-                "1. Your library is very large - try syncing a specific folder\n"
-                "2. The Mendeley API is slow - try again in a few moments\n"
-                "3. Your internet connection is unstable\n"
-                f"Error details: {error_str[:100]}"
-            )
-        else:
-            messages.error(request, f"Sync failed: {error_str}")
+    if summary['errors']:
+        messages.error(request, summary['errors'][0])
+    elif summary['downloaded_count']:
+        messages.success(request, f"Downloaded PDF for '{document.title}'.")
+    else:
+        messages.info(request, f"No PDF available in Mendeley for '{document.title}'.")
     
+    next_url = request.POST.get('next', '')
+    if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        return redirect(next_url)
     return redirect('dashboard')
