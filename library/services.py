@@ -214,6 +214,7 @@ def _save_document(doc_data):
                 for a in doc_data.get('authors') or []
             ),
             'year': doc_data.get('year'),
+            'journal': (doc_data.get('source') or '')[:500],
             'abstract': doc_data.get('abstract') or '',
         }
     )
@@ -374,4 +375,34 @@ def sync_document_pdf(document, organize_by='folder'):
         or document.folders.first()
     )
     _download_pdf(document, access_token, folder.name if folder else None, organize_by, summary)
+    return summary
+
+
+def sync_folder_pdfs(folder, organize_by='folder'):
+    """
+    Download PDFs for all documents in a folder.
+    
+    Args:
+        folder (Folder): The folder to sync PDFs for.
+        organize_by (str): Either 'folder' or 'year' for PDF organization.
+        
+    Returns:
+        dict: downloaded_count, skipped_count, errors, and total_count.
+    """
+    summary = {'downloaded_count': 0, 'skipped_count': 0, 'errors': [], 'total_count': 0}
+    try:
+        access_token = get_valid_access_token()
+    except Exception as e:
+        summary['errors'].append(f"Failed to get access token: {str(e)}")
+        return summary
+    
+    documents = Document.objects.filter(folders=folder)
+    summary['total_count'] = documents.count()
+    
+    for document in documents:
+        if document.pdf_file:
+            summary['skipped_count'] += 1
+        else:
+            _download_pdf(document, access_token, folder.name, organize_by, summary)
+    
     return summary

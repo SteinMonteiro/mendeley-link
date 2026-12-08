@@ -58,6 +58,7 @@ class Document(models.Model):
     title = models.CharField(max_length=500)
     authors = models.TextField(blank=True)
     year = models.IntegerField(null=True, blank=True)
+    journal = models.CharField(max_length=500, blank=True)
     abstract = models.TextField(blank=True)
     folders = models.ManyToManyField(Folder, blank=True, related_name='documents')
     pdf_file = models.FileField(upload_to='pdfs/', null=True, blank=True)

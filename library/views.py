@@ -17,6 +17,7 @@ from library.services import (
     sync_structure,
     sync_folder_documents,
     sync_document_pdf,
+    sync_folder_pdfs,
     get_group_folder,
     GROUP_FOLDER_PREFIX,
     _sanitize_filename,
@@ -92,6 +93,7 @@ def dashboard(request):
     folder_id = request.GET.get('folder')
     group_id = request.GET.get('group')
     year = request.GET.get('year')
+    sort_by = request.GET.get('sort', '-synced_at')
     
     if folder_id and not folder_id.isdigit():
         folder_id = None
@@ -104,7 +106,7 @@ def dashboard(request):
     _, scope_name = _resolve_scope(folder_id, group_id)
     
     # Build queryset
-    documents = Document.objects.all().select_related().prefetch_related('folders').order_by('-synced_at')
+    documents = Document.objects.all().select_related().prefetch_related('folders')
     
     # Apply search filter
     if search_query:
@@ -127,6 +129,12 @@ def dashboard(request):
     
     # Remove duplicates if multiple filters are applied
     documents = documents.distinct()
+    
+    # Apply sorting with validation
+    valid_sorts = ['title', '-title', 'authors', '-authors', 'year', '-year', 'journal', '-journal', 'synced_at', '-synced_at']
+    if sort_by not in valid_sorts:
+        sort_by = '-synced_at'
+    documents = documents.order_by(sort_by)
     
     # Get unique years for year filter
     years = sorted(
@@ -167,6 +175,7 @@ def dashboard(request):
         'selected_group': group_id,
         'selected_year': year,
         'selected_name': scope_name,
+        'sort_by': sort_by,
     }
     
     return render(request, 'library/dashboard.html', context)
@@ -316,4 +325,38 @@ def sync_document(request, document_id):
     next_url = request.POST.get('next', '')
     if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
         return redirect(next_url)
+    return redirect('dashboard')
+
+
+@require_http_methods(['POST'])
+def sync_folder_all(request):
+    """
+    Download PDFs for all documents in a folder or group.
+    
+    POST parameters:
+        - folder: the id of the folder
+        - group: the id of the group
+    """
+    folder_id = request.POST.get('folder', '')
+    group_id = request.POST.get('group', '')
+    
+    folder = None
+    if folder_id.isdigit():
+        folder = Folder.objects.filter(id=folder_id).first()
+    elif group_id.isdigit():
+        group = Group.objects.filter(id=group_id).first()
+        if group:
+            folder = get_group_folder(group)
+    
+    if not folder:
+        messages.error(request, "Folder or group not found.")
+        return redirect('dashboard')
+    
+    summary = sync_folder_pdfs(folder, organize_by='folder')
+    
+    if summary['errors']:
+        messages.warning(request, f"Synced {summary['downloaded_count']} PDFs with {len(summary['errors'])} errors: " + '; '.join(summary['errors'][:3]))
+    else:
+        messages.success(request, f"Downloaded {summary['downloaded_count']} PDFs ({summary['skipped_count']} already downloaded out of {summary['total_count']} total).")
+    
     return redirect('dashboard')

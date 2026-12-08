@@ -432,11 +432,6 @@
         <div class="action-card">
             <div class="action-toolbar">
                 <div class="sync-form flex-grow-1">
-                    <label for="organize_by" class="form-label mb-0" style="font-weight: 600;">Organize PDFs by:</label>
-                    <select class="form-select" id="organize_by" style="max-width: 200px;">
-                        <option value="folder">📁 Mendeley Folder</option>
-                        <option value="year">📅 Publication Year</option>
-                    </select>
                     <form method="post" action="{% url 'trigger_sync' %}">
                         {% csrf_token %}
                         <button type="submit" class="btn btn-primary btn-sync">
@@ -447,7 +442,6 @@
                 </div>
             </div>
         </div>
-        
         <div class="row g-4">
             <!-- Left Sidebar -->
             <div class="col-lg-3">
@@ -549,6 +543,14 @@
                             <a href="?{% if selected_folder %}folder={{ selected_folder }}{% else %}group={{ selected_group }}{% endif %}&refresh=1" class="btn btn-outline-primary" title="Re-fetch the titles in this list from Mendeley">
                                 <i class="bi bi-arrow-clockwise"></i> Refresh list
                             </a>
+                            <form method="post" action="{% url 'sync_folder_all' %}" style="display: inline;">
+                                {% csrf_token %}
+                                {% if selected_folder %}<input type="hidden" name="folder" value="{{ selected_folder }}">{% endif %}
+                                {% if selected_group %}<input type="hidden" name="group" value="{{ selected_group }}">{% endif %}
+                                <button type="submit" class="btn btn-outline-info" title="Download all PDFs in this list">
+                                    <i class="bi bi-cloud-download"></i> Sync all PDFs
+                                </button>
+                            </form>
                             <button type="button" id="download-zip" class="btn btn-outline-success"
                                     data-url="{% url 'download_zip' %}?{% if selected_folder %}folder={{ selected_folder }}{% else %}group={{ selected_group }}{% endif %}"
                                     data-filename="{{ selected_name }}.zip"
@@ -566,10 +568,27 @@
                             <table class="table">
                                 <thead>
                                     <tr>
-                                        <th style="width: 40%;">Title</th>
-                                        <th style="width: 25%;">Authors</th>
-                                        <th style="width: 10%;">Year</th>
-                                        <th style="width: 25%;">PDF</th>
+                                        <th style="width: 30%;">
+                                            <a href="?{% if selected_folder %}folder={{ selected_folder }}&{% endif %}{% if selected_group %}group={{ selected_group }}&{% endif %}{% if search_query %}search={{ search_query }}&{% endif %}sort={% if sort_by == 'title' %}-{% endif %}title" style="text-decoration: none; color: inherit; cursor: pointer;">
+                                                Title {% if sort_by == 'title' %}<i class="bi bi-arrow-down"></i>{% elif sort_by == '-title' %}<i class="bi bi-arrow-up"></i>{% else %}<i class="bi bi-arrow-down-up" style="opacity: 0.5;"></i>{% endif %}
+                                            </a>
+                                        </th>
+                                        <th style="width: 20%;">
+                                            <a href="?{% if selected_folder %}folder={{ selected_folder }}&{% endif %}{% if selected_group %}group={{ selected_group }}&{% endif %}{% if search_query %}search={{ search_query }}&{% endif %}sort={% if sort_by == 'authors' %}-{% endif %}authors" style="text-decoration: none; color: inherit; cursor: pointer;">
+                                                Authors {% if sort_by == 'authors' %}<i class="bi bi-arrow-down"></i>{% elif sort_by == '-authors' %}<i class="bi bi-arrow-up"></i>{% else %}<i class="bi bi-arrow-down-up" style="opacity: 0.5;"></i>{% endif %}
+                                            </a>
+                                        </th>
+                                        <th style="width: 15%;">
+                                            <a href="?{% if selected_folder %}folder={{ selected_folder }}&{% endif %}{% if selected_group %}group={{ selected_group }}&{% endif %}{% if search_query %}search={{ search_query }}&{% endif %}sort={% if sort_by == 'year' %}-{% endif %}year" style="text-decoration: none; color: inherit; cursor: pointer;">
+                                                Year {% if sort_by == 'year' %}<i class="bi bi-arrow-down"></i>{% elif sort_by == '-year' %}<i class="bi bi-arrow-up"></i>{% else %}<i class="bi bi-arrow-down-up" style="opacity: 0.5;"></i>{% endif %}
+                                            </a>
+                                        </th>
+                                        <th style="width: 20%;">
+                                            <a href="?{% if selected_folder %}folder={{ selected_folder }}&{% endif %}{% if selected_group %}group={{ selected_group }}&{% endif %}{% if search_query %}search={{ search_query }}&{% endif %}sort={% if sort_by == 'journal' %}-{% endif %}journal" style="text-decoration: none; color: inherit; cursor: pointer;">
+                                                Journal {% if sort_by == 'journal' %}<i class="bi bi-arrow-down"></i>{% elif sort_by == '-journal' %}<i class="bi bi-arrow-up"></i>{% else %}<i class="bi bi-arrow-down-up" style="opacity: 0.5;"></i>{% endif %}
+                                            </a>
+                                        </th>
+                                        <th style="width: 15%;">PDF</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -586,6 +605,13 @@
                                             <td class="doc-year">
                                                 {% if doc.year %}
                                                     {{ doc.year }}
+                                                {% else %}
+                                                    <em style="color: #bdc3c7;">—</em>
+                                                {% endif %}
+                                            </td>
+                                            <td class="doc-journal" title="{{ doc.journal }}" style="color: #666; font-size: 0.9rem; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                                {% if doc.journal %}
+                                                    {{ doc.journal }}
                                                 {% else %}
                                                     <em style="color: #bdc3c7;">—</em>
                                                 {% endif %}
