@@ -451,7 +451,8 @@
         <div class="row g-4">
             <!-- Left Sidebar -->
             <div class="col-lg-3">
-                <!-- Personal Folders Card -->
+                <!-- Personal Folders Card - HIDDEN FOR NOW, UNCOMMENT TO RE-ENABLE COLLECTIONS -->
+                {% comment %}
                 <div class="sidebar-card">
                     <div class="sidebar-header">
                         <i class="bi bi-folder2"></i>
@@ -483,6 +484,7 @@
                         {% endif %}
                     </ul>
                 </div>
+                {% endcomment %}
 
                 <!-- Groups Card -->
                 {% if groups %}
